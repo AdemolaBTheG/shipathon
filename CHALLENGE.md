@@ -13,7 +13,7 @@ Check [DevPost](https://www.shipaton.com/go/devpost?to=%2F) for official, up-to-
 
 ### 1st Place
 
-- $15,000 in cash
+- $20,000 in cash
 - Invitation to RevenueCat's App Growth Annual conference in New York City
 - Times Square billboard feature
 - Shippy trophy

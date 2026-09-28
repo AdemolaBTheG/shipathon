@@ -1,9 +1,11 @@
+import { trackLifecycleEvent } from "@/services/lifecycle-events";
 import { Link } from "expo-router";
 import { SymbolView } from "expo-symbols";
 import { Pressable, StyleSheet, View } from "react-native";
 import { useTranslation } from "react-i18next";
 
 import { Text } from "@/components/Themed";
+import { appHaptics } from "@/lib/haptics";
 import { colors, theme } from "@/constants/theme";
 import type { HomeFeedType } from "@/lib/home-feed";
 
@@ -19,6 +21,7 @@ export function HomeRailHeading({
   const { t } = useTranslation();
   return (
     <Link
+      onPress={() => { appHaptics.navigate(); trackLifecycleEvent("home_feed_opened", { collection: feed }); }}
       asChild
       style={styles.container}
       href={{ pathname: "/feed/[type]", params: { type: feed } }}

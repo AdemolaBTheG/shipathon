@@ -11,6 +11,7 @@ import { PlatformIcon } from "@/components/platform-icon";
 import { statusOptions } from "@/components/status-options";
 import { colors, theme } from "@/constants/theme";
 import type { BacklogStatus } from "@/db/schema";
+import { appHaptics } from "@/lib/haptics";
 import type { GameSearchResult } from "@/lib/igdb";
 import { getIgdbImageUrl } from "@/lib/igdb-image";
 
@@ -115,7 +116,7 @@ export function GameSearchResultRow({
               params: { id: String(game.id) },
             }
           }
-          onPress={onOpenDetails}
+          onPress={onOpenDetails ?? appHaptics.navigate}
         >
           <Link.Trigger>{resultMain}</Link.Trigger>
         </Link>

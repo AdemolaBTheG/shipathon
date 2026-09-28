@@ -1,3 +1,5 @@
+import { useCollectionAnalytics } from "@/hooks/use-collection-analytics";
+import { trackLifecycleEvent } from "@/services/lifecycle-events";
 import { LegendList } from "@legendapp/list";
 import { useQuery } from "@tanstack/react-query";
 import { Image } from "expo-image";
@@ -17,6 +19,7 @@ import {
 
 import { Text } from "@/components/Themed";
 import { GameCoverPlaceholder } from "@/components/game-cover-placeholder";
+import { appHaptics } from "@/lib/haptics";
 import { colors, theme } from "@/constants/theme";
 import { useFriendsPlayingGames } from "@/hooks/use-friends-playing-games";
 import { useQuickWinGames } from "@/hooks/use-quick-win-games";
@@ -170,6 +173,12 @@ export function HomeFeedScreen() {
           ? quickWins.error
           : null;
 
+  useCollectionAnalytics({
+    source: "home_feed", collection: feedType, query, filter, sort,
+    resultCount: filteredGames.length, totalCount: games.length,
+    ready: !isLoading, failed: Boolean(error),
+  });
+
   useLayoutEffect(() => {
     navigation.setOptions({
       title: config ? t(config.title as TranslationKey) : t("Home"),
@@ -183,19 +192,19 @@ export function HomeFeedScreen() {
                   items: [
                     createFilterAction({
                       label: t("All games"),
-                      onPress: () => setFilter("all"),
+                      onPress: () => { if (filter !== "all") trackLifecycleEvent("home_feed_filter_changed", { collection: feedType, filter: "filter", value: "all" }); setFilter("all"); },
                       selected: filter === "all",
                     }),
                     createFilterAction({
                       disabled: state.selectedPlatformIds.length === 0,
                       icon: { name: "gamecontroller", type: "sfSymbol" },
                       label: t("My platforms"),
-                      onPress: () => setFilter("my-platforms"),
+                      onPress: () => { if (filter !== "my-platforms") trackLifecycleEvent("home_feed_filter_changed", { collection: feedType, filter: "filter", value: "my-platforms" }); setFilter("my-platforms"); },
                       selected: filter === "my-platforms",
                     }),
                     createFilterAction({
                       label: t(FEED_FILTER_LABELS[feedType]),
-                      onPress: () => setFilter("focused"),
+                      onPress: () => { if (filter !== "focused") trackLifecycleEvent("home_feed_filter_changed", { collection: feedType, filter: "filter", value: "focused" }); setFilter("focused"); },
                       selected: filter === "focused",
                     }),
                   ],
@@ -205,17 +214,17 @@ export function HomeFeedScreen() {
                   items: [
                     createFilterAction({
                       label: t("Recommended order"),
-                      onPress: () => setSort("default"),
+                      onPress: () => { if (sort !== "default") trackLifecycleEvent("home_feed_filter_changed", { collection: feedType, filter: "sort", value: "default" }); setSort("default"); },
                       selected: sort === "default",
                     }),
                     createFilterAction({
                       label: t(FEED_SORT_LABELS[feedType]),
-                      onPress: () => setSort("signal"),
+                      onPress: () => { if (sort !== "signal") trackLifecycleEvent("home_feed_filter_changed", { collection: feedType, filter: "sort", value: "signal" }); setSort("signal"); },
                       selected: sort === "signal",
                     }),
                     createFilterAction({
                       label: t("Title"),
-                      onPress: () => setSort("title"),
+                      onPress: () => { if (sort !== "title") trackLifecycleEvent("home_feed_filter_changed", { collection: feedType, filter: "sort", value: "title" }); setSort("title"); },
                       selected: sort === "title",
                     }),
                   ],
@@ -268,6 +277,7 @@ export function HomeFeedScreen() {
           isLoading={isLoading}
           isSearching={Boolean(normalizedQuery)}
           onRetry={() => {
+            trackLifecycleEvent("home_feed_retry_requested", { collection: feedType });
             if (feedType === "upcoming") void upcomingGames.refetch();
             if (feedType === "friends-playing") {
               void friendsPlaying.refetch();
@@ -278,11 +288,12 @@ export function HomeFeedScreen() {
         />
       }
       numColumns={3}
-      renderItem={({ item }) => (
+      renderItem={({ item, index }) => (
         <FeedGameItem
           coverHeight={coverHeight}
           coverWidth={coverWidth}
           game={item}
+          onSelected={() => trackLifecycleEvent("home_feed_game_selected", { collection: feedType, game_id: item.id, result_position: index + 1, query_length: query.trim().length })}
         />
       )}
       style={styles.container}
@@ -401,10 +412,12 @@ function FeedGameItem({
   coverHeight,
   coverWidth,
   game,
+  onSelected,
 }: {
   coverHeight: number;
   coverWidth: number;
   game: FeedGridGame;
+  onSelected: () => void;
 }) {
   const { t } = useTranslation();
   const coverStyle = StyleSheet.flatten([
@@ -414,8 +427,9 @@ function FeedGameItem({
 
   return (
     <Link
+      onPress={() => { appHaptics.navigate(); onSelected(); }}
       asChild
-      href={{ pathname: "/game/[id]", params: { id: String(game.id) } }}
+      href={{ pathname: "/game/[id]", params: { id: String(game.id), source: "home_feed" } }}
     >
       <Link.Trigger>
         <Pressable
@@ -492,7 +506,13 @@ function FeedEmptyState({
           tintColor={colors.textMuted}
         />
         <Text style={styles.emptyTitle}>{t("Couldn’t load games")}</Text>
-        <Pressable onPress={onRetry} style={styles.retryButton}>
+        <Pressable
+          onPress={() => {
+            appHaptics.primary();
+            onRetry();
+          }}
+          style={styles.retryButton}
+        >
           <Text style={styles.retryLabel}>{t("Try again")}</Text>
         </Pressable>
       </View>

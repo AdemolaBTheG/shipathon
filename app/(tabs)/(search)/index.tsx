@@ -1,3 +1,7 @@
+import { useDiscoverySearchEvents } from "@/hooks/use-discovery-search-events";
+import { trackLifecycleEvent } from "@/services/lifecycle-events";
+import { BacklogSaveCancelledError } from "@/lib/backlog-save-limit";
+import { appHaptics } from "@/lib/haptics";
 import * as Burnt from "burnt";
 import {
   useFocusEffect,
@@ -111,6 +115,19 @@ export default function SearchScreen() {
     });
   }, [availabilityFilter, gameStatuses, releaseFilter, results, sort]);
 
+  useDiscoverySearchEvents({
+    source: "search",
+    browseId: undefined,
+    query,
+    enabled: canSearch,
+    search: gameSearch,
+    inputSource: sourceUrl ? "link_resolution" : "manual",
+    visibleCount: visibleResults.length,
+    availability: availabilityFilter,
+    release: releaseFilter,
+    sort,
+  });
+
   useLayoutEffect(() => {
     navigation.setOptions({
       headerSearchBarOptions: {
@@ -139,17 +156,17 @@ export default function SearchScreen() {
               items: [
                 createFilterAction({
                   label: t("All games"),
-                  onPress: () => setAvailabilityFilter("all"),
+                  onPress: () => { trackLifecycleEvent("discovery_filter_changed", { source: "search", filter: "availability", value: "all" }); setAvailabilityFilter("all"); },
                   selected: availabilityFilter === "all",
                 }),
                 createFilterAction({
                   label: t("Not tracked"),
-                  onPress: () => setAvailabilityFilter("untracked"),
+                  onPress: () => { trackLifecycleEvent("discovery_filter_changed", { source: "search", filter: "availability", value: "untracked" }); setAvailabilityFilter("untracked"); },
                   selected: availabilityFilter === "untracked",
                 }),
                 createFilterAction({
                   label: t("Already tracked"),
-                  onPress: () => setAvailabilityFilter("tracked"),
+                  onPress: () => { trackLifecycleEvent("discovery_filter_changed", { source: "search", filter: "availability", value: "tracked" }); setAvailabilityFilter("tracked"); },
                   selected: availabilityFilter === "tracked",
                 }),
               ],
@@ -160,17 +177,17 @@ export default function SearchScreen() {
               items: [
                 createFilterAction({
                   label: t("Any release"),
-                  onPress: () => setReleaseFilter("all"),
+                  onPress: () => { trackLifecycleEvent("discovery_filter_changed", { source: "search", filter: "release", value: "all" }); setReleaseFilter("all"); },
                   selected: releaseFilter === "all",
                 }),
                 createFilterAction({
                   label: t("Released"),
-                  onPress: () => setReleaseFilter("released"),
+                  onPress: () => { trackLifecycleEvent("discovery_filter_changed", { source: "search", filter: "release", value: "released" }); setReleaseFilter("released"); },
                   selected: releaseFilter === "released",
                 }),
                 createFilterAction({
                   label: t("Upcoming or TBA"),
-                  onPress: () => setReleaseFilter("upcoming"),
+                  onPress: () => { trackLifecycleEvent("discovery_filter_changed", { source: "search", filter: "release", value: "upcoming" }); setReleaseFilter("upcoming"); },
                   selected: releaseFilter === "upcoming",
                 }),
               ],
@@ -181,17 +198,17 @@ export default function SearchScreen() {
               items: [
                 createFilterAction({
                   label: t("Relevance"),
-                  onPress: () => setSort("relevance"),
+                  onPress: () => { trackLifecycleEvent("discovery_filter_changed", { source: "search", filter: "sort", value: "relevance" }); setSort("relevance"); },
                   selected: sort === "relevance",
                 }),
                 createFilterAction({
                   label: t("Newest first"),
-                  onPress: () => setSort("newest"),
+                  onPress: () => { trackLifecycleEvent("discovery_filter_changed", { source: "search", filter: "sort", value: "newest" }); setSort("newest"); },
                   selected: sort === "newest",
                 }),
                 createFilterAction({
                   label: t("Oldest first"),
-                  onPress: () => setSort("oldest"),
+                  onPress: () => { trackLifecycleEvent("discovery_filter_changed", { source: "search", filter: "sort", value: "oldest" }); setSort("oldest"); },
                   selected: sort === "oldest",
                 }),
               ],
@@ -260,7 +277,8 @@ export default function SearchScreen() {
     });
 
     try {
-      await saveGameToBacklog(game, sourceUrl ? { sourceUrl } : undefined);
+      await saveGameToBacklog(game, { analyticsSource: "search", ...(sourceUrl ? { sourceUrl } : {}) });
+      appHaptics.saved();
       if (sourceUrl) router.setParams({ sourceUrl: undefined });
       Burnt.toast({ title: t("Added to backlog") });
     } catch (saveError) {
@@ -269,6 +287,8 @@ export default function SearchScreen() {
         next.delete(game.id);
         return next;
       });
+      if (saveError instanceof BacklogSaveCancelledError) return;
+      appHaptics.error(saveError);
       Burnt.toast({
         preset: "error",
         title:
@@ -342,7 +362,12 @@ export default function SearchScreen() {
           !gameSearch.isFetchingNextPage
         ) {
           canLoadNextPage.current = false;
-          void gameSearch.fetchNextPage({ cancelRefetch: false });
+          trackLifecycleEvent("game_search_page_requested", { source: "search", query_length: query.trim().length });
+          void gameSearch.fetchNextPage({ cancelRefetch: false }).then((result) => {
+            trackLifecycleEvent(result.isFetchNextPageError ? "game_search_page_failed" : "game_search_page_loaded", {
+              source: "search", query_length: query.trim().length, page_count: result.data?.pages.length,
+            });
+          });
         }
       }}
       onEndReachedThreshold={0.6}
@@ -353,6 +378,11 @@ export default function SearchScreen() {
         <GameSearchResultRow
           coverHeight={coverHeight}
           coverWidth={coverWidth}
+          detailsHref={{ pathname: "/game/[id]", params: { id: String(item.id), entrySource: "search", ...(sourceUrl ? { sourceUrl } : {}) } }}
+          onOpenDetails={() => {
+            appHaptics.navigate();
+            trackLifecycleEvent("game_search_result_selected", { source: "search", game_id: item.id, result_position: index + 1, query_length: query.trim().length });
+          }}
           game={item}
           index={index}
           isSaving={savingGameId === item.id}
@@ -383,7 +413,10 @@ function BrowseHeader({
         <PressableOpacity
           accessibilityLabel={t("View all platforms")}
           accessibilityRole="button"
-          onPress={onOpenPlatforms}
+          onPress={() => {
+            appHaptics.navigate();
+            onOpenPlatforms();
+          }}
           style={styles.sectionHeading}
         >
           <Text style={styles.sectionTitle}>{t("Platforms")}</Text>
@@ -421,7 +454,10 @@ function GenreCloud({ onSelect }: { onSelect: (genreId: number) => void }) {
             <PressableOpacity
               accessibilityRole="button"
               key={genre.id}
-              onPress={() => onSelect(genre.id)}
+              onPress={() => {
+                appHaptics.navigate();
+                onSelect(genre.id);
+              }}
               style={styles.genrePill}
             >
               <Text style={styles.genrePillText}>

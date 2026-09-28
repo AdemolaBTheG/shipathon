@@ -1,30 +1,45 @@
+import { useIsFocused } from "expo-router";
+import { useEffect, useRef } from "react";
+import { useFocusedAnalyticsEvent } from "@/hooks/use-focused-analytics-event";
 import { JoylogueInviteQr } from "@/components/joylogue-invite-qr";
 import { colors, theme } from "@/constants/theme";
+import { appHaptics } from "@/lib/haptics";
 import { prepareShareInvite } from "@/services/sharing";
 import { useQuery } from "@tanstack/react-query";
 import * as Burnt from "burnt";
 import * as Clipboard from "expo-clipboard";
 import { SymbolView } from "expo-symbols";
 import { PressableOpacity, PressableScale } from "pressto";
-import { usePostHog } from "posthog-react-native";
+import { trackLifecycleEvent } from "@/services/lifecycle-events";
 import { useTranslation } from "react-i18next";
-import { ScrollView, Share, StyleSheet, Text, View } from "react-native";
+import { Platform, ScrollView, Share, StyleSheet, Text, View } from "react-native";
 
 export default function ShareScreen() {
   const { t } = useTranslation();
-  const posthog = usePostHog();
+  const isFocused = useIsFocused();
+  const reportedErrorAt = useRef(0);
   const inviteQuery = useQuery({
     queryFn: prepareShareInvite,
     queryKey: ["share-invite"],
     staleTime: Number.POSITIVE_INFINITY,
   });
   const inviteUrl = inviteQuery.data?.url;
+  useFocusedAnalyticsEvent(inviteUrl ? "invite_ready" : null, "share", {
+    backlog_synced: inviteQuery.data?.backlogSynced,
+  });
+  useEffect(() => {
+    if (!isFocused || !inviteQuery.isError || reportedErrorAt.current === inviteQuery.errorUpdatedAt) return;
+    reportedErrorAt.current = inviteQuery.errorUpdatedAt;
+    trackLifecycleEvent("invite_creation_failed");
+  }, [inviteQuery.errorUpdatedAt, inviteQuery.isError, isFocused]);
 
   const shareInvite = async () => {
     if (!inviteUrl) return;
 
+    appHaptics.primary();
+    trackLifecycleEvent("invite_share_started");
     try {
-      await Share.share({
+      const result = await Share.share({
         message: t(
           "Join me on Joylogue and compare our gaming backlogs: {{url}}",
           { url: inviteUrl },
@@ -32,8 +47,17 @@ export default function ShareScreen() {
         title: t("Join me on Joylogue"),
         url: inviteUrl,
       });
-      posthog.capture("invite_shared");
+      if (Platform.OS === "android") {
+        trackLifecycleEvent("invite_share_sheet_closed", { outcome: "unknown" });
+      } else if (result.action === Share.sharedAction) {
+        appHaptics.shared();
+        trackLifecycleEvent("invite_shared");
+      } else {
+        trackLifecycleEvent("invite_share_cancelled");
+      }
     } catch {
+      trackLifecycleEvent("invite_share_failed");
+      appHaptics.error();
       Burnt.toast({
         preset: "error",
         title: t("Could not share invite"),
@@ -44,9 +68,27 @@ export default function ShareScreen() {
   const copyInviteLink = async () => {
     if (!inviteUrl) return;
 
-    await Clipboard.setStringAsync(inviteUrl);
-    posthog.capture("invite_link_copied");
-    Burnt.toast({ title: t("Invite link copied") });
+    try {
+      trackLifecycleEvent("invite_link_copy_started");
+      await Clipboard.setStringAsync(inviteUrl);
+      appHaptics.copied();
+      trackLifecycleEvent("invite_link_copied");
+      Burnt.toast({ title: t("Invite link copied") });
+    } catch {
+      trackLifecycleEvent("invite_link_copy_failed");
+      appHaptics.error();
+      Burnt.toast({ preset: "error", title: t("Could not share invite") });
+    }
+  };
+
+  const retryInvite = async () => {
+    if (inviteQuery.isFetching) return;
+    appHaptics.primary();
+    trackLifecycleEvent("invite_retry_started");
+    const result = await inviteQuery.refetch();
+    trackLifecycleEvent(result.isError ? "invite_retry_failed" : "invite_retry_completed", { backlog_synced: result.data?.backlogSynced });
+    if (result.isError) appHaptics.error();
+    else if (result.data?.backlogSynced) appHaptics.success();
   };
 
   return (
@@ -78,11 +120,33 @@ export default function ShareScreen() {
           <PressableScale
             accessibilityLabel={t("Try creating invite again")}
             accessibilityRole="button"
-            onPress={() => inviteQuery.refetch()}
+            onPress={() => void retryInvite()}
             style={styles.retryButton}
           >
             <Text style={styles.retryButtonText}>{t("Try again")}</Text>
           </PressableScale>
+        </View>
+      ) : null}
+
+      {inviteQuery.data && !inviteQuery.data.backlogSynced ? (
+        <View style={styles.syncWarning}>
+          <SymbolView
+            name={{ android: "sync_problem", ios: "arrow.trianglehead.2.clockwise.rotate.90" }}
+            size={20}
+            tintColor={colors.textMuted}
+          />
+          <Text style={styles.syncWarningText}>
+            {t(
+              "Your invite is ready, but the latest backlog changes could not be synced.",
+            )}
+          </Text>
+          <PressableOpacity
+            accessibilityLabel={t("Retry backlog sync")}
+            accessibilityRole="button"
+            onPress={() => void retryInvite()}
+          >
+            <Text style={styles.syncWarningAction}>{t("Retry")}</Text>
+          </PressableOpacity>
         </View>
       ) : null}
 
@@ -155,6 +219,28 @@ const styles = StyleSheet.create({
     color: colors.textMuted,
     fontSize: theme.size.md,
     textAlign: "center",
+  },
+  syncWarning: {
+    alignItems: "center",
+    backgroundColor: colors.surface,
+    borderColor: colors.border,
+    borderRadius: theme.radius.lg,
+    borderWidth: 1,
+    flexDirection: "row",
+    gap: theme.spacing.sm,
+    paddingHorizontal: theme.spacing.md,
+    paddingVertical: theme.spacing.sm,
+  },
+  syncWarningText: {
+    color: colors.textMuted,
+    flex: 1,
+    fontSize: theme.size.sm,
+    lineHeight: 19,
+  },
+  syncWarningAction: {
+    color: colors.text,
+    fontSize: theme.size.sm,
+    fontWeight: "700",
   },
   retryButton: {
     backgroundColor: colors.primary,

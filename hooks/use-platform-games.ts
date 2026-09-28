@@ -61,6 +61,8 @@ export function usePlatformGames(platformId: string | null, query: string) {
   const isCurrentQuery = normalizedQuery === debouncedQuery;
 
   return {
+    isCurrentQuery,
+    isFetching: gamesQuery.isFetching,
     error:
       isCurrentQuery && gamesQuery.error ? t("Unable to load games") : null,
     fetchNextPage: gamesQuery.fetchNextPage,

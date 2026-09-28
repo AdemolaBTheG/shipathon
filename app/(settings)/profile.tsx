@@ -3,7 +3,8 @@ import { Image } from "expo-image";
 import * as ImagePicker from "expo-image-picker";
 import { router } from "expo-router";
 import { SymbolView } from "expo-symbols";
-import { usePostHog } from "posthog-react-native";
+import { trackLifecycleEvent } from "@/services/lifecycle-events";
+import { useFocusedAnalyticsEvent } from "@/hooks/use-focused-analytics-event";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -18,6 +19,7 @@ import {
 import { KeyboardAwareScrollView } from "react-native-keyboard-controller";
 
 import { colors, theme } from "@/constants/theme";
+import { appHaptics } from "@/lib/haptics";
 import {
   uploadCurrentProfileAvatar,
   type ProfileAvatarUpload,
@@ -31,16 +33,17 @@ import {
 
 function EditProfileForm({ profile }: { profile: CurrentProfile }) {
   const { t } = useTranslation();
-  const posthog = usePostHog();
   const queryClient = useQueryClient();
   const [displayName, setDisplayName] = useState(profile.displayName);
   const [pendingAvatarUri, setPendingAvatarUri] = useState<string | null>(null);
 
   const updateMutation = useMutation({
     mutationFn: updateCurrentProfile,
+    onError: () => trackLifecycleEvent("profile_update_failed"),
     onSuccess: (profile) => {
       queryClient.setQueryData(currentProfileQueryKey, profile);
-      posthog.capture("profile_updated");
+      trackLifecycleEvent("profile_updated");
+      appHaptics.saved();
       router.back();
     },
   });
@@ -49,8 +52,10 @@ function EditProfileForm({ profile }: { profile: CurrentProfile }) {
       uploadCurrentProfileAvatar(upload),
     onSuccess: (updatedProfile) => {
       queryClient.setQueryData(currentProfileQueryKey, updatedProfile);
-      posthog.capture("profile_avatar_updated");
+      trackLifecycleEvent("profile_avatar_updated");
+      appHaptics.saved();
     },
+    onError: () => trackLifecycleEvent("profile_avatar_update_failed", { stage: "upload" }),
     onSettled: () => {
       setPendingAvatarUri(null);
     },
@@ -68,17 +73,34 @@ function EditProfileForm({ profile }: { profile: CurrentProfile }) {
   async function pickAvatar() {
     if (avatarMutation.isPending) return;
 
-    const result = await ImagePicker.launchImageLibraryAsync({
-      allowsEditing: true,
-      aspect: [1, 1],
-      mediaTypes: ["images"],
-      quality: 0.82,
-    });
+    appHaptics.menuOpen();
+    trackLifecycleEvent("profile_avatar_picker_opened");
+    let result: ImagePicker.ImagePickerResult;
+    try {
+      result = await ImagePicker.launchImageLibraryAsync({
+        allowsEditing: true,
+        aspect: [1, 1],
+        mediaTypes: ["images"],
+        quality: 0.82,
+      });
+    } catch {
+      trackLifecycleEvent("profile_avatar_update_failed", { stage: "picker" });
+      appHaptics.error();
+      Alert.alert(
+        t("Profile picture not updated"),
+        t("Joylogue could not upload that picture. Try another image."),
+      );
+      return;
+    }
 
-    if (result.canceled) return;
+    if (result.canceled) {
+      trackLifecycleEvent("profile_avatar_picker_cancelled");
+      return;
+    }
 
     const asset = result.assets[0];
     setPendingAvatarUri(asset.uri);
+    trackLifecycleEvent("profile_avatar_update_started");
     avatarMutation.mutate(
       {
         fileName: asset.fileName,
@@ -87,6 +109,7 @@ function EditProfileForm({ profile }: { profile: CurrentProfile }) {
       },
       {
         onError: (error) => {
+          appHaptics.error(error);
           console.error("Unable to update profile picture", error);
           Alert.alert(
             t("Profile picture not updated"),
@@ -99,8 +122,11 @@ function EditProfileForm({ profile }: { profile: CurrentProfile }) {
 
   function save() {
     if (!canSave) return;
+    appHaptics.primary();
+    trackLifecycleEvent("profile_update_started");
     updateMutation.mutate(normalizedName, {
       onError: () => {
+        appHaptics.error();
         Alert.alert(
           t("Profile not updated"),
           t("Joylogue could not save your display name. Try again in a moment."),
@@ -205,6 +231,9 @@ export default function EditProfileScreen() {
   const profileQuery = useQuery({
     queryFn: getCurrentProfile,
     queryKey: currentProfileQueryKey,
+  });
+  useFocusedAnalyticsEvent(profileQuery.isError ? "profile_load_failed" : profileQuery.data ? "profile_ready" : null, "profile", {
+    has_avatar: Boolean(profileQuery.data?.avatarUrl),
   });
 
   if (!profileQuery.data) {

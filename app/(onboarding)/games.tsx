@@ -1,3 +1,4 @@
+import { trackLifecycleEvent } from "@/services/lifecycle-events";
 import { Image } from "expo-image";
 import { Link, useNavigation } from "expo-router";
 import { useLayoutEffect, useState } from "react";
@@ -13,12 +14,12 @@ import {
   useWindowDimensions,
   View,
 } from "react-native";
-import { Presets } from "react-native-pulsar";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { GameSearchResultRow } from "@/components/game-search-result";
 import { OnboardingProgress } from "@/components/onboarding-progress";
 import { colors, theme } from "@/constants/theme";
+import { appHaptics } from "@/lib/haptics";
 import { useGameSearch } from "@/hooks/use-game-search";
 
 const CURATED_GAMES = [
@@ -97,8 +98,9 @@ export default function OnboardingGamePickerScreen() {
     });
   }, [navigation, t]);
 
-  function handleChooseGame() {
-    Presets.snap();
+  function handleChooseGame(gameId: number, source: "curated" | "search") {
+    trackLifecycleEvent("onboarding_game_selected", { game_id: gameId, source });
+    appHaptics.advance();
   }
 
   return (
@@ -160,7 +162,7 @@ export default function OnboardingGamePickerScreen() {
                       },
                     }}
                     key={game.id}
-                    onPress={handleChooseGame}
+                    onPress={() => handleChooseGame(game.id, "curated")}
                   >
                     <Link.Trigger>
                       <Pressable
@@ -219,7 +221,7 @@ export default function OnboardingGamePickerScreen() {
           hideAction
           index={index}
           isSaving={false}
-          onOpenDetails={handleChooseGame}
+          onOpenDetails={() => handleChooseGame(item.id, "search")}
           status={null}
           total={gameSearch.results.length}
         />

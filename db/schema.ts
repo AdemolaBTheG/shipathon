@@ -84,6 +84,18 @@ export const featureUsage = sqliteTable("feature_usage", {
   updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
 });
 
+export const releaseAlerts = sqliteTable("release_alerts", {
+  gameId: integer("game_id")
+    .primaryKey()
+    .references(() => games.igdbId, { onDelete: "cascade" }),
+  notificationId: text("notification_id").notNull(),
+  releaseDate: text("release_date").notNull(),
+  scheduledFor: integer("scheduled_for", { mode: "timestamp_ms" }).notNull(),
+  language: text("language").notNull().default("en"),
+  createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull(),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull(),
+});
+
 export const badgeUnlocks = sqliteTable(
   "badge_unlocks",
   {
@@ -148,6 +160,7 @@ export type BacklogItemRecord = typeof backlogItems.$inferSelect;
 export type NewBacklogItemRecord = typeof backlogItems.$inferInsert;
 export type LinkResolutionRecord = typeof linkResolutions.$inferSelect;
 export type FeatureUsageRecord = typeof featureUsage.$inferSelect;
+export type ReleaseAlertRecord = typeof releaseAlerts.$inferSelect;
 export type BadgeUnlockRecord = typeof badgeUnlocks.$inferSelect;
 export type OnboardingStateRecord = typeof onboardingState.$inferSelect;
 export type WidgetStateRecord = typeof widgetState.$inferSelect;

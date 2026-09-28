@@ -13,6 +13,7 @@ import {
   previewCurrentlyPlaying,
 } from "@/constants/friend-preview";
 import { getSupabaseClient } from "@/lib/supabase";
+import { trackLifecycleEvent } from "@/services/lifecycle-events";
 
 const INVITE_LIFETIME_DAYS = 30;
 const DEFAULT_SHARE_ORIGIN = "https://joylogue.app";
@@ -155,8 +156,11 @@ async function postAuthenticatedApi<T>(path: string, body: unknown) {
   return payload;
 }
 
-function toIsoString(value: Date | null) {
-  return value ? value.toISOString() : null;
+function toIsoString(value: Date | number | string | null) {
+  if (value === null) return null;
+
+  const date = value instanceof Date ? value : new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date.toISOString();
 }
 
 function toDateOnly(value: string | null) {
@@ -252,29 +256,58 @@ export async function updateCurrentProfile(
   };
 }
 
-export async function publishBacklog(ownerId: string) {
+async function publishBacklogSnapshot(ownerId: string) {
   const supabase = getSupabaseClient();
   const backlog = await getBacklog();
   const syncedAt = new Date().toISOString();
-  const rows = backlog.map((item) => ({
-    added_at: item.backlog.addedAt.toISOString(),
-    completed_at: toIsoString(item.backlog.completedAt),
-    cover_url: item.coverUrl,
-    game_modes: item.gameModes,
-    game_name: item.name,
-    genres: item.genres,
-    igdb_id: item.igdbId,
-    owner_id: ownerId,
-    platforms: item.platforms,
-    progress_current: item.backlog.progressCurrent,
-    progress_total: item.backlog.progressTotal,
-    rating: item.backlog.rating,
-    release_date: toDateOnly(item.releaseDate),
-    slug: item.slug,
-    started_at: toIsoString(item.backlog.startedAt),
-    status: item.backlog.status,
-    synced_at: syncedAt,
-  }));
+  const rows = backlog.flatMap((item) => {
+    const gameName = item.name.trim().slice(0, 200);
+    const addedAt = toIsoString(item.backlog.addedAt);
+    const progressTotal = Math.max(1, Math.round(item.backlog.progressTotal));
+    const progressCurrent = Math.min(
+      progressTotal,
+      Math.max(0, Math.round(item.backlog.progressCurrent)),
+    );
+    const rating = item.backlog.rating;
+    const normalizedRating =
+      rating !== null &&
+      rating >= 0.5 &&
+      rating <= 5 &&
+      Number.isInteger(rating * 2)
+        ? rating
+        : null;
+
+    // A malformed local metadata row should not prevent sharing the valid library.
+    if (item.igdbId <= 0 || !gameName || !addedAt) return [];
+
+    return [
+      {
+        added_at: addedAt,
+        completed_at: toIsoString(item.backlog.completedAt),
+        cover_url: item.coverUrl,
+        game_modes: item.gameModes.filter(
+          (mode): mode is string => typeof mode === "string",
+        ),
+        game_name: gameName,
+        genres: item.genres.filter(
+          (genre): genre is string => typeof genre === "string",
+        ),
+        igdb_id: item.igdbId,
+        owner_id: ownerId,
+        platforms: item.platforms.filter(
+          (platform): platform is string => typeof platform === "string",
+        ),
+        progress_current: progressCurrent,
+        progress_total: progressTotal,
+        rating: normalizedRating,
+        release_date: toDateOnly(item.releaseDate),
+        slug: item.slug,
+        started_at: toIsoString(item.backlog.startedAt),
+        status: item.backlog.status,
+        synced_at: syncedAt,
+      },
+    ];
+  });
 
   if (rows.length > 0) {
     const { error } = await supabase
@@ -304,6 +337,24 @@ export async function publishBacklog(ownerId: string) {
       .in("igdb_id", staleIds);
 
     if (error) throw error;
+  }
+  return { game_count: rows.length, removed_count: staleIds.length };
+}
+
+export async function publishBacklog(ownerId: string) {
+  const startedAt = Date.now();
+  trackLifecycleEvent("shared_backlog_sync_started");
+  try {
+    const counts = await publishBacklogSnapshot(ownerId);
+    trackLifecycleEvent("shared_backlog_synced", {
+      ...counts,
+      duration_ms: Math.max(0, Date.now() - startedAt),
+    });
+  } catch (error) {
+    trackLifecycleEvent("shared_backlog_sync_failed", {
+      duration_ms: Math.max(0, Date.now() - startedAt),
+    });
+    throw error;
   }
 }
 
@@ -369,11 +420,25 @@ async function getOrCreateInvite(ownerId: string) {
 
 export async function prepareShareInvite() {
   const user = await ensureCloudUser();
-
-  await publishBacklog(user.id);
-
   const token = await getOrCreateInvite(user.id);
-  return { token, url: getInviteUrl(token), userId: user.id };
+  let backlogSynced = true;
+
+  try {
+    await publishBacklog(user.id);
+  } catch (error) {
+    backlogSynced = false;
+    console.warn("Invite created, but the shared backlog snapshot failed to sync.", {
+      error,
+      userId: user.id,
+    });
+  }
+
+  return {
+    backlogSynced,
+    token,
+    url: getInviteUrl(token),
+    userId: user.id,
+  };
 }
 
 export async function getInvitePreview(token: string) {
@@ -412,19 +477,31 @@ export async function getInvitePreview(token: string) {
 }
 
 export async function sendFriendRequest(token: string) {
-  await ensureCloudUser();
-
-  const response = await postAuthenticatedApi<{
-    friendRequestId: string | null;
-  }>("/api/friends/request", { token });
-  if (response) return response.friendRequestId;
-
-  const { data, error } = await getSupabaseClient().rpc("request_friendship", {
-    invite_token: token,
-  });
-
-  if (error) throw error;
-  return data as string | null;
+  trackLifecycleEvent("friend_request_started", { source: "invite" });
+  try {
+    await ensureCloudUser();
+    const response = await postAuthenticatedApi<{
+      friendRequestId: string | null;
+    }>("/api/friends/request", { token });
+    let requestId = response?.friendRequestId ?? null;
+    if (!response) {
+      const { data, error } = await getSupabaseClient().rpc("request_friendship", {
+        invite_token: token,
+      });
+      if (error) throw error;
+      requestId = data as string | null;
+    }
+    // The RPC can return an existing pending ID; it does not prove a new send.
+    trackLifecycleEvent("friend_request_resolved", {
+      source: "invite",
+      outcome: requestId ? "pending" : "already_friends",
+      creation_status: requestId ? "unknown" : "unchanged",
+    });
+    return requestId;
+  } catch (error) {
+    trackLifecycleEvent("friend_request_failed", { source: "invite" });
+    throw error;
+  }
 }
 
 export async function getIncomingFriendRequests() {
@@ -469,24 +546,32 @@ export async function respondToFriendRequest(
   friendRequestId: string,
   acceptRequest: boolean,
 ) {
-  await ensureCloudUser();
-
-  const response = await postAuthenticatedApi<{ accepted: boolean }>(
-    "/api/friends/respond",
-    { accept: acceptRequest, friendRequestId },
-  );
-  if (response) return response.accepted;
-
-  const { data, error } = await getSupabaseClient().rpc(
-    "respond_to_friend_request",
-    {
-      accept_request: acceptRequest,
-      friend_request_id: friendRequestId,
-    },
-  );
-
-  if (error) throw error;
-  return Boolean(data);
+  const action = acceptRequest ? "accept" : "decline";
+  trackLifecycleEvent("friend_request_response_started", { action });
+  try {
+    await ensureCloudUser();
+    const response = await postAuthenticatedApi<{ accepted: boolean }>(
+      "/api/friends/respond",
+      { accept: acceptRequest, friendRequestId },
+    );
+    let accepted = response?.accepted ?? false;
+    if (!response) {
+      const { data, error } = await getSupabaseClient().rpc(
+        "respond_to_friend_request",
+        { accept_request: acceptRequest, friend_request_id: friendRequestId },
+      );
+      if (error) throw error;
+      accepted = Boolean(data);
+    }
+    // The RPC locks pending rows and rejects already-handled requests.
+    trackLifecycleEvent(acceptRequest && accepted
+      ? "friend_request_accepted"
+      : acceptRequest ? "friend_request_response_unchanged" : "friend_request_declined", { action });
+    return accepted;
+  } catch (error) {
+    trackLifecycleEvent("friend_request_response_failed", { action });
+    throw error;
+  }
 }
 
 export async function getFriends() {

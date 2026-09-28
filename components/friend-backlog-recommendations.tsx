@@ -7,6 +7,7 @@ import { useTranslation } from "react-i18next";
 
 import { GameCoverPlaceholder } from "@/components/game-cover-placeholder";
 import { statusOptions } from "@/components/status-options";
+import { appHaptics } from "@/lib/haptics";
 import { colors, theme } from "@/constants/theme";
 import { formatRating } from "@/lib/rating";
 import type { FriendLibraryGame } from "@/services/sharing";
@@ -74,6 +75,7 @@ function RecommendationRow({
   return (
     <View style={styles.row}>
       <Link
+        onPress={appHaptics.navigate}
         asChild
         href={{ pathname: "/game/[id]", params: { id: String(game.igdbId) } }}
       >

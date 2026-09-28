@@ -15,6 +15,7 @@ import Animated, { Easing, LinearTransition } from "react-native-reanimated";
 import { useTranslation } from "react-i18next";
 
 import { GameCoverPlaceholder } from "@/components/game-cover-placeholder";
+import { appHaptics } from "@/lib/haptics";
 import { colors, theme } from "@/constants/theme";
 import { getIgdbImageUrl } from "@/lib/igdb-image";
 
@@ -141,8 +142,9 @@ export function TonightsPick({
       <View style={[styles.heroContent, { paddingTop: topInset }]}>
         <Text style={styles.eyebrow}>{t("Tonight's Pick")}</Text>
         <Link
+          onPress={appHaptics.navigate}
           asChild
-          href={{ pathname: "/game/[id]", params: { id: String(game.igdbId) } }}
+          href={{ pathname: "/game/[id]", params: { id: String(game.igdbId), source: "tonights_pick" } }}
         >
           <Pressable
             accessibilityLabel={t("View {{name}}", { name: game.name })}

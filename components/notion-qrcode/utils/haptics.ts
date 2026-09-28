@@ -1,4 +1,4 @@
-import { Presets } from 'react-native-pulsar';
+import { Presets } from '@/lib/pulsar';
 
 export const hapticSoft = () => {
   Presets.System.impactSoft();

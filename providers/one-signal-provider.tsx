@@ -7,6 +7,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import { TurboModuleRegistry } from "react-native";
@@ -15,7 +16,8 @@ import type {
   PushSubscriptionChangedState,
 } from "react-native-onesignal";
 
-import { setLifecycleJourneyEventSender } from "@/services/lifecycle-events";
+import { setLifecycleJourneyEventSender, trackLifecycleEvent } from "@/services/lifecycle-events";
+import { createNotificationOpenTracker, requestNotificationPermission, type NotificationPermissionSource } from "@/lib/notification-analytics";
 import { ensureCloudUser } from "@/services/sharing";
 
 type OneSignalContextValue = {
@@ -23,7 +25,7 @@ type OneSignalContextValue = {
   isAvailable: boolean;
   isInitialized: boolean;
   isOptedIn: boolean;
-  requestPermission: () => Promise<boolean>;
+  requestPermission: (source?: NotificationPermissionSource) => Promise<boolean>;
   subscriptionId: string | null;
 };
 
@@ -136,6 +138,7 @@ export function OneSignalProvider({ children }: { children: ReactNode }) {
   const [isInitialized, setIsInitialized] = useState(false);
   const [isOptedIn, setIsOptedIn] = useState(false);
   const [subscriptionId, setSubscriptionId] = useState<string | null>(null);
+  const notificationOpened = useRef(createNotificationOpenTracker());
 
   useEffect(() => {
     let active = true;
@@ -148,6 +151,7 @@ export function OneSignalProvider({ children }: { children: ReactNode }) {
       })
       .catch((setupError) => {
         if (!active) return;
+        trackLifecycleEvent("notification_setup_failed");
         setError(
           setupError instanceof Error
             ? setupError.message
@@ -166,6 +170,12 @@ export function OneSignalProvider({ children }: { children: ReactNode }) {
     const { OneSignal } = getOneSignalSdk();
     const handleClick = (event: NotificationClickEvent) => {
       const destination = getNotificationDestination(event);
+      const properties = notificationOpened.current({
+        notificationId: event.notification.notificationId,
+        additionalData: event.notification.additionalData,
+        destination: destination?.pathname,
+      });
+      if (properties) trackLifecycleEvent("notification_opened", properties);
       if (destination) router.push(destination);
     };
     OneSignal.Notifications.addEventListener("click", handleClick);
@@ -188,6 +198,9 @@ export function OneSignalProvider({ children }: { children: ReactNode }) {
       setSubscriptionId(state.id ?? null);
     };
     const handleSubscriptionChange = (event: PushSubscriptionChangedState) => {
+      if (active && event.previous.optedIn !== event.current.optedIn) {
+        trackLifecycleEvent("notification_subscription_changed", { opted_in: event.current.optedIn });
+      }
       updateSubscription(event.current);
     };
 
@@ -200,6 +213,7 @@ export function OneSignalProvider({ children }: { children: ReactNode }) {
       )
       .catch((subscriptionError) => {
         if (!active) return;
+        trackLifecycleEvent("notification_subscription_read_failed");
         setError(
           subscriptionError instanceof Error
             ? subscriptionError.message
@@ -220,26 +234,22 @@ export function OneSignalProvider({ children }: { children: ReactNode }) {
     };
   }, [isInitialized]);
 
-  const requestPermission = useCallback(async () => {
-    if (!appId || !isAvailable) {
-      throw new Error("OneSignal is not configured for this build.");
-    }
-
-    await initializeOneSignal(appId);
-    setIsInitialized(true);
-
-    const { OneSignal } = getOneSignalSdk();
-    const alreadyGranted = await OneSignal.Notifications.getPermissionAsync();
-    const granted = alreadyGranted
-      ? true
-      : await OneSignal.Notifications.requestPermission(true);
-
-    if (granted) {
-      OneSignal.User.pushSubscription.optIn();
-      setIsOptedIn(true);
-    }
-    return granted;
-  }, [appId, isAvailable]);
+  const requestPermission = useCallback((source: NotificationPermissionSource = "unknown") =>
+    requestNotificationPermission({
+      available: Boolean(appId) && isAvailable,
+      source,
+      initialize: async () => {
+        await initializeOneSignal(appId!);
+        setIsInitialized(true);
+      },
+      getPermission: () => getOneSignalSdk().OneSignal.Notifications.getPermissionAsync(),
+      requestPermission: () => getOneSignalSdk().OneSignal.Notifications.requestPermission(true),
+      optIn: () => {
+        getOneSignalSdk().OneSignal.User.pushSubscription.optIn();
+        setIsOptedIn(true);
+      },
+      capture: trackLifecycleEvent,
+    }), [appId, isAvailable]);
 
   const value = useMemo(
     () => ({

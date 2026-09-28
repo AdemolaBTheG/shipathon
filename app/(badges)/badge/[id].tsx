@@ -1,12 +1,16 @@
+import { trackLifecycleEvent } from "@/services/lifecycle-events";
+import { useFocusedAnalyticsEvent } from "@/hooks/use-focused-analytics-event";
 import MaskedView from "@expo/ui/community/masked-view";
 import { useQuery } from "@tanstack/react-query";
+import * as Burnt from "burnt";
 import { BlurView } from "expo-blur";
 import { useLocalSearchParams } from "expo-router";
 import { SymbolView } from "expo-symbols";
 import { PressableScale } from "pressto";
-import { memo, useCallback, useState } from "react";
+import { memo, useCallback, useRef, useState } from "react";
 import type { NativeScrollEvent, NativeSyntheticEvent } from "react-native";
 import {
+  Platform,
   Share,
   StyleSheet,
   Text,
@@ -34,6 +38,7 @@ import { BadgePageIndicator } from "@/components/badge-page-indicator";
 import { colors, theme } from "@/constants/theme";
 import { getBadges } from "@/db/badges";
 import type { BadgeProgress } from "@/lib/badges";
+import { appHaptics } from "@/lib/haptics";
 import type { TranslationKey } from "@/localization/resources";
 
 const EMPTY_BADGES: BadgeProgress[] = [];
@@ -48,6 +53,7 @@ export default function BadgeDetailScreen() {
     queryKey: ["badges"],
   });
   const badges = badgesQuery.data ?? EMPTY_BADGES;
+  useFocusedAnalyticsEvent(badgesQuery.isError ? "badge_detail_load_failed" : null, id);
   const initialIndex = Math.max(
     0,
     badges.findIndex((badge) => badge.id === id),
@@ -91,7 +97,13 @@ function BadgeCarousel({
   const sidePadding = (width - itemWidth) / 2;
   const scrollX = useSharedValue(initialIndex * itemWidth);
   const [activeIndex, setActiveIndex] = useState(initialIndex);
+  const isUserPaging = useRef(false);
+  const shareInFlight = useRef(false);
   const activeBadge = badges[activeIndex] ?? badges[0];
+  useFocusedAnalyticsEvent("badge_detail_viewed", activeBadge.id, {
+    badge_id: activeBadge.id,
+    earned: activeBadge.milestones.some((milestone) => milestone.unlocked),
+  });
   const activeTitle = t(activeBadge.title as TranslationKey);
   const handleScroll = useAnimatedScrollHandler({
     onScroll: (event) => {
@@ -126,24 +138,49 @@ function BadgeCarousel({
           Math.round(event.nativeEvent.contentOffset.x / itemWidth),
         ),
       );
+      if (isUserPaging.current && index !== activeIndex) {
+        trackLifecycleEvent("badge_carousel_changed", { badge_id: badges[index]?.id });
+        appHaptics.selection();
+      }
+      isUserPaging.current = false;
       setActiveIndex(index);
     },
-    [badges.length, itemWidth],
+    [activeIndex, badges, itemWidth],
   );
   const handleShare = async () => {
+    if (shareInFlight.current) return;
+    shareInFlight.current = true;
+    trackLifecycleEvent("badge_share_started", { badge_id: activeBadge.id });
+    appHaptics.primary();
     const target =
       activeBadge.nextMilestone?.target ??
       activeBadge.milestones.at(-1)?.target ??
       1;
     const current = Math.min(activeBadge.current, target);
 
-    await Share.share({
-      message: t("My {{title}} badge progress on Joylogue: {{current}} / {{target}}.", {
-        current: String(current),
-        target: String(target),
-        title: activeTitle,
-      }),
-    });
+    try {
+      const result = await Share.share({
+        message: t("My {{title}} badge progress on Joylogue: {{current}} / {{target}}.", {
+          current: String(current),
+          target: String(target),
+          title: activeTitle,
+        }),
+      });
+      if (Platform.OS === "android") {
+        trackLifecycleEvent("badge_share_sheet_closed", { badge_id: activeBadge.id, outcome: "unknown" });
+      } else if (result.action === Share.sharedAction) {
+        appHaptics.shared();
+        trackLifecycleEvent("badge_shared", { badge_id: activeBadge.id });
+      } else {
+        trackLifecycleEvent("badge_share_cancelled", { badge_id: activeBadge.id });
+      }
+    } catch {
+      trackLifecycleEvent("badge_share_failed", { badge_id: activeBadge.id });
+      appHaptics.error();
+      Burnt.toast({ preset: "error", title: t("Please try again in a moment.") });
+    } finally {
+      shareInFlight.current = false;
+    }
   };
 
   return (
@@ -173,6 +210,7 @@ function BadgeCarousel({
           disableIntervalMomentum
           horizontal
           onMomentumScrollEnd={handleMomentumScrollEnd}
+          onScrollBeginDrag={() => { isUserPaging.current = true; }}
           onScroll={handleScroll}
           scrollEventThrottle={16}
           showsHorizontalScrollIndicator={false}

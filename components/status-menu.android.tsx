@@ -65,8 +65,9 @@ export function StatusMenu({ onChange, status }: StatusMenuProps) {
             <DropdownMenuItem
               key={option.value}
               onClick={() => {
-                appHaptics.confirm();
                 setExpanded(false);
+                if (option.value === status) return;
+                appHaptics.selection();
                 onChange(option.value);
               }}
             >

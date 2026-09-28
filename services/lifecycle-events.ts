@@ -1,7 +1,6 @@
 import { posthog } from "@/lib/posthog";
 
-type EventProperty = boolean | number | string | null | undefined;
-type EventProperties = Record<string, EventProperty>;
+import { sanitizeEventProperties, type EventProperties } from "@/lib/analytics-properties";
 
 type PendingJourneyEvent = {
   name: string;
@@ -16,12 +15,6 @@ type JourneyEventSender = (
 const pendingJourneyEvents: PendingJourneyEvent[] = [];
 const MAX_PENDING_EVENTS = 32;
 let journeyEventSender: JourneyEventSender | null = null;
-
-function compactProperties(properties: EventProperties) {
-  return Object.fromEntries(
-    Object.entries(properties).filter((entry) => entry[1] !== undefined),
-  ) as Record<string, boolean | number | string | null>;
-}
 
 function sendJourneyEvent(event: PendingJourneyEvent) {
   if (!journeyEventSender) return;
@@ -48,10 +41,10 @@ export function trackLifecycleEvent(
   properties: EventProperties = {},
   options: { journey?: boolean } = {},
 ) {
-  const compacted = compactProperties(properties);
+  const compacted = sanitizeEventProperties(properties);
 
   try {
-    posthog?.capture(name, compacted);
+    posthog?.capture(name, { ...compacted, analytics_version: 2 });
   } catch (error) {
     if (__DEV__) {
       console.warn(`Unable to capture PostHog event ${name}.`, error);

@@ -1,3 +1,4 @@
+import { appHaptics } from "@/lib/haptics";
 import { colors } from "@/constants/theme";
 import { useQuery } from "@tanstack/react-query";
 import { isLiquidGlassAvailable } from "expo-glass-effect";
@@ -98,7 +99,7 @@ export default function BacklogStackLayout() {
                   })}
                   avatarUrl={profile?.avatarUrl ?? null}
                   displayName={profile?.displayName ?? t("Player")}
-                  onPress={() => router.push("/(settings)")}
+                  onPress={() => { appHaptics.navigate(); router.push("/(settings)"); }}
                 />
               ),
               hidesSharedBackground: true,

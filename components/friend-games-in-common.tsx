@@ -7,6 +7,7 @@ import { useTranslation } from "react-i18next";
 import { GameCoverPlaceholder } from "@/components/game-cover-placeholder";
 import { ProBlurGate } from "@/components/pro-blur-gate";
 import { statusOptions } from "@/components/status-options";
+import { appHaptics } from "@/lib/haptics";
 import { colors, theme } from "@/constants/theme";
 import { formatRating } from "@/lib/rating";
 import type {
@@ -89,6 +90,7 @@ export function FriendCommonGameRow({
 
   return (
     <Link
+      onPress={appHaptics.navigate}
       asChild
       href={{ pathname: "/game/[id]", params: { id: String(game.igdbId) } }}
     >
@@ -198,6 +200,7 @@ export function FriendGamesInCommon({
         heading
       ) : (
         <Link
+          onPress={appHaptics.navigate}
           asChild
           href={{ pathname: "/friend/[id]/common", params: { id: friendId } }}
         >

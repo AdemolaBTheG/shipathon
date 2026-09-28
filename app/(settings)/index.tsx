@@ -1,3 +1,4 @@
+import { trackLifecycleEvent } from "@/services/lifecycle-events";
 import {
   MenuView,
   type MenuAction,
@@ -26,6 +27,7 @@ import { useTranslation } from "react-i18next";
 
 import { colors, theme } from "@/constants/theme";
 import { useRevenueCat } from "@/hooks/use-revenuecat";
+import { appHaptics } from "@/lib/haptics";
 import {
   exportLocalDatabaseBackup,
   importLocalDatabaseBackup,
@@ -98,7 +100,10 @@ function ProfileHero({
       <PressableOpacity
         accessibilityLabel={t("Edit profile")}
         accessibilityRole="button"
-        onPress={() => router.push("/(settings)/profile")}
+        onPress={() => {
+          appHaptics.navigate();
+          router.push("/(settings)/profile");
+        }}
         style={styles.editProfileButton}
       >
         <Text style={styles.editProfileText}>{t("Edit profile")}</Text>
@@ -245,8 +250,10 @@ export default function SettingsScreen() {
       : [...selectedPlatformIds, platformId];
 
     try {
-      await savePlatforms(nextPlatformIds);
+      await savePlatforms(nextPlatformIds, "settings");
+      appHaptics.selection();
     } catch {
+      appHaptics.error();
       Alert.alert(
         t("Platforms not updated"),
         t("Joylogue could not save your platform preferences."),
@@ -255,13 +262,9 @@ export default function SettingsScreen() {
   }
 
   async function openSubscription() {
-    if (!isPro) {
-      await presentPaywallIfNeeded();
-      return;
-    }
-
     try {
-      await presentCustomerCenter();
+      if (isPro) await presentCustomerCenter({ source: "settings", trigger: "subscription" });
+      else await presentPaywallIfNeeded({ source: "settings", trigger: "subscription" });
     } catch {
       Alert.alert(
         t("Subscription unavailable"),
@@ -274,7 +277,7 @@ export default function SettingsScreen() {
 
   async function openCustomerCenter() {
     try {
-      await presentCustomerCenter();
+      await presentCustomerCenter({ source: "settings", trigger: "customer_center" });
     } catch {
       Alert.alert(
         t("Customer Center unavailable"),
@@ -284,12 +287,17 @@ export default function SettingsScreen() {
   }
 
   async function sendFeedback() {
+    appHaptics.navigate();
     const subject = encodeURIComponent("Joylogue feedback");
     const url = `mailto:${supportEmail}?subject=${subject}`;
+    trackLifecycleEvent("settings_external_open_requested", { destination: "feedback" });
 
     try {
       await Linking.openURL(url);
+      trackLifecycleEvent("settings_external_opened", { destination: "feedback" });
     } catch {
+      trackLifecycleEvent("settings_external_open_failed", { destination: "feedback" });
+      appHaptics.error();
       Alert.alert(
         t("Email unavailable"),
         t("Contact us at {{email}}.", { email: supportEmail }),
@@ -298,9 +306,14 @@ export default function SettingsScreen() {
   }
 
   async function openNotificationSettings() {
+    appHaptics.navigate();
+    trackLifecycleEvent("settings_external_open_requested", { destination: "notifications" });
     try {
       await Linking.openSettings();
+      trackLifecycleEvent("settings_external_opened", { destination: "notifications" });
     } catch {
+      trackLifecycleEvent("settings_external_open_failed", { destination: "notifications" });
+      appHaptics.error();
       Alert.alert(
         t("Settings unavailable"),
         t("Open your device settings to update Joylogue notifications."),
@@ -309,9 +322,14 @@ export default function SettingsScreen() {
   }
 
   async function openLanguageSettings() {
+    appHaptics.navigate();
+    trackLifecycleEvent("settings_external_open_requested", { destination: "language" });
     try {
       await Linking.openSettings();
+      trackLifecycleEvent("settings_external_opened", { destination: "language" });
     } catch {
+      trackLifecycleEvent("settings_external_open_failed", { destination: "language" });
+      appHaptics.error();
       Alert.alert(
         t("Settings unavailable"),
         t("Open your device settings to change Joylogue’s language."),
@@ -320,9 +338,15 @@ export default function SettingsScreen() {
   }
 
   async function openExternalUrl(url: string, fallbackTitle: string) {
+    appHaptics.navigate();
+    const destination = url === termsUrl ? "terms" : "privacy";
+    trackLifecycleEvent("settings_external_open_requested", { destination });
     try {
       await Linking.openURL(url);
+      trackLifecycleEvent("settings_external_opened", { destination });
     } catch {
+      trackLifecycleEvent("settings_external_open_failed", { destination });
+      appHaptics.error();
       Alert.alert(
         "Link unavailable",
         `Open ${fallbackTitle} at ${url}.`,
@@ -336,9 +360,15 @@ export default function SettingsScreen() {
     if (!(await canUseBackupFeatures())) return;
 
     setIsExportingBackup(true);
+    appHaptics.primary();
     try {
+      trackLifecycleEvent("backup_export_started");
       await exportLocalDatabaseBackup();
+      // Expo Sharing provides no completion/cancellation result.
+      trackLifecycleEvent("backup_export_sheet_closed", { outcome: "unknown" });
     } catch (error) {
+      appHaptics.error(error);
+      trackLifecycleEvent("backup_export_failed");
       console.error("Unable to export local backup", error);
       Alert.alert(
         t("Backup not exported"),
@@ -353,6 +383,7 @@ export default function SettingsScreen() {
     if (isPro) return true;
 
     if (!isConfigured || isLoading) {
+      appHaptics.warning();
       Alert.alert(
         "Joylogue Pro",
         t("The upgrade screen is still loading. Try again in a moment."),
@@ -361,7 +392,7 @@ export default function SettingsScreen() {
     }
 
     try {
-      const result = await presentPaywallIfNeeded();
+      const result = await presentPaywallIfNeeded({ source: "settings", trigger: "backup" });
       if (result === PAYWALL_RESULT.ERROR) {
         Alert.alert(
           t("Purchase unavailable"),
@@ -388,13 +419,15 @@ export default function SettingsScreen() {
     if (isImportingBackup || isExportingBackup) return;
     if (!(await canUseBackupFeatures())) return;
 
+    appHaptics.warning();
+    trackLifecycleEvent("backup_import_confirmation_viewed");
     Alert.alert(
       t("Replace local Joylogue data?"),
       t(
         "Importing a backup replaces every local game, status, rating, note, badge, and preference on this device. This cannot be undone unless you export the current data first.",
       ),
       [
-        { style: "cancel", text: t("Cancel") },
+        { style: "cancel", text: t("Cancel"), onPress: () => trackLifecycleEvent("backup_import_cancelled", { stage: "confirmation" }) },
         {
           onPress: () => void importBackup(),
           style: "destructive",
@@ -407,9 +440,15 @@ export default function SettingsScreen() {
   async function importBackup() {
     setIsImportingBackup(true);
     try {
+      trackLifecycleEvent("backup_import_started");
       const result = await importLocalDatabaseBackup();
-      if (result === "cancelled") return;
+      if (result === "cancelled") {
+        trackLifecycleEvent("backup_import_cancelled", { stage: "picker" });
+        return;
+      }
+      trackLifecycleEvent("backup_import_completed");
 
+      appHaptics.restored();
       Alert.alert(
         t("Backup imported"),
         t("Joylogue will reload to display the restored library."),
@@ -423,6 +462,8 @@ export default function SettingsScreen() {
         { cancelable: false },
       );
     } catch (error) {
+      appHaptics.error(error);
+      trackLifecycleEvent("backup_import_failed");
       console.error("Unable to import local backup", error);
       Alert.alert(
         t("Backup not imported"),
@@ -445,7 +486,10 @@ export default function SettingsScreen() {
             ios: "medal.fill",
             web: "workspace_premium",
           },
-          onPress: () => router.push("/(badges)/badges"),
+          onPress: () => {
+            appHaptics.navigate();
+            router.push("/(badges)/badges");
+          },
         },
         {
           id: "share",
@@ -455,7 +499,11 @@ export default function SettingsScreen() {
             ios: "square.and.arrow.up.fill",
             web: "ios_share",
           },
-          onPress: () => router.push("/share"),
+          onPress: () => {
+            appHaptics.navigate();
+            trackLifecycleEvent("invite_opened", { source: "settings" });
+            router.push("/share");
+          },
         },
       ],
     },

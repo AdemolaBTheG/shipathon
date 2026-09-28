@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { colors } from "@/constants/theme";
 import type { OnboardingStep } from "@/db/schema";
 import { createHeaderLeftOptions } from "@/lib/header-item-options";
+import { appHaptics } from "@/lib/haptics";
 import { useOnboarding } from "@/providers/onboarding-provider";
 
 export default function OnboardingLayout() {
@@ -19,7 +20,10 @@ export default function OnboardingLayout() {
       tintColor: colors.text,
       accessibilityLabel: t("Go back"),
       onPress: () => {
-        void setStep(previousStep).then(() => router.back());
+        void setStep(previousStep).then(() => {
+          appHaptics.back();
+          router.back();
+        });
       },
     },
   ];

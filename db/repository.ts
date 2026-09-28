@@ -1,3 +1,4 @@
+import { BacklogSaveCancelledError, createBacklogSaveGate } from "@/lib/backlog-save-limit";
 import { randomUUID } from "expo-crypto";
 import { desc, eq } from "drizzle-orm";
 
@@ -24,6 +25,17 @@ function toGameValues(game: GameSearchResult) {
     gameModesJson: JSON.stringify(game.gameModes),
     updatedAt: new Date(),
   };
+}
+
+async function syncBadgesAfterMutation() {
+  try {
+    return await syncBadgeUnlocks();
+  } catch {
+    // The game write already committed. Secondary badge work must not erase
+    // that success from analytics or cause callers to retry a completed save.
+    trackLifecycleEvent("badge_sync_failed", { source: "game_mutation" });
+    return [];
+  }
 }
 
 function queueWidgetSync() {
@@ -88,13 +100,39 @@ function trackRatingChange(
   );
 }
 
+const runBacklogSave = createBacklogSaveGate();
+
 export async function saveGameToBacklog(
+  ...args: Parameters<typeof persistGameToBacklog>
+) {
+  const properties = {
+    game_id: args[0].id,
+    entry_point: args[1]?.analyticsSource ?? "unknown",
+    has_source: Boolean(args[1]?.sourceUrl),
+  };
+  trackLifecycleEvent("game_save_requested", properties);
+  try {
+    return await runBacklogSave(
+      async () => {
+        const items = await db.select({ gameId: backlogItems.gameId }).from(backlogItems);
+        return { game_id: args[0].id, count: items.length, alreadySaved: items.some((item) => item.gameId === args[0].id) };
+      },
+      () => persistGameToBacklog(...args),
+    );
+  } catch (error) {
+    trackLifecycleEvent(error instanceof BacklogSaveCancelledError ? "game_save_cancelled" : "game_save_failed", properties);
+    throw error;
+  }
+}
+
+async function persistGameToBacklog(
   game: GameSearchResult,
   options?: {
     rating?: number | null;
     sourceUrl?: string;
     notes?: string;
     status?: BacklogStatus;
+    analyticsSource?: string;
   },
 ) {
   const now = new Date();
@@ -150,9 +188,6 @@ export async function saveGameToBacklog(
     await backlogInsert.onConflictDoNothing({ target: backlogItems.gameId });
   }
 
-  const unlocks = await syncBadgeUnlocks();
-  queueWidgetSync();
-
   const finalRating = rating === undefined ? existingItem?.rating ?? null : rating;
   const finalStatus = options?.status
     ? status
@@ -163,6 +198,8 @@ export async function saveGameToBacklog(
       game_id: game.id,
       game_name: game.name,
       source: options?.sourceUrl ? "link" : "manual",
+      entry_point: options?.analyticsSource ?? "unknown",
+      has_source: Boolean(options?.sourceUrl),
       status: finalStatus,
     });
     trackStatusTransition(game, null, finalStatus, finalRating);
@@ -179,6 +216,8 @@ export async function saveGameToBacklog(
     trackRatingChange(game, existingItem?.rating ?? null, rating);
   }
 
+  const unlocks = await syncBadgesAfterMutation();
+  queueWidgetSync();
   return unlocks;
 }
 
@@ -233,9 +272,6 @@ export async function updateBacklogStatus(
     .where(eq(backlogItems.gameId, gameId))
     .returning();
 
-  await syncBadgeUnlocks();
-  queueWidgetSync();
-
   if (currentItem && updatedItem) {
     trackStatusTransition(
       { id: gameId, name: currentItem.name },
@@ -245,6 +281,8 @@ export async function updateBacklogStatus(
     );
   }
 
+  await syncBadgesAfterMutation();
+  queueWidgetSync();
   return updatedItem;
 }
 
@@ -265,8 +303,6 @@ export async function updateBacklogRating(
     .set({ rating: normalizedRating })
     .where(eq(backlogItems.gameId, gameId));
 
-  const unlocks = await syncBadgeUnlocks();
-  queueWidgetSync();
   if (currentItem) {
     trackRatingChange(
       { id: gameId, name: currentItem.name },
@@ -274,6 +310,8 @@ export async function updateBacklogRating(
       normalizedRating,
     );
   }
+  const unlocks = await syncBadgesAfterMutation();
+  queueWidgetSync();
   return unlocks;
 }
 
@@ -304,9 +342,6 @@ export async function updateBacklogProgress(
     .set({ progressCurrent: safeCurrent, progressTotal: safeTotal })
     .where(eq(backlogItems.gameId, gameId));
 
-  const unlocks = await syncBadgeUnlocks();
-  queueWidgetSync();
-
   if (
     currentItem &&
     (currentItem.progressCurrent !== safeCurrent ||
@@ -325,5 +360,7 @@ export async function updateBacklogProgress(
       trackLifecycleEvent("playing_activity", properties, { journey: true });
     }
   }
+  const unlocks = await syncBadgesAfterMutation();
+  queueWidgetSync();
   return unlocks;
 }

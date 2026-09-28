@@ -1,3 +1,6 @@
+import { trackLifecycleEvent } from "@/services/lifecycle-events";
+import { useFocusedAnalyticsEvent } from "@/hooks/use-focused-analytics-event";
+import { BacklogSaveCancelledError } from "@/lib/backlog-save-limit";
 import { FriendBacklogRecommendations } from "@/components/friend-backlog-recommendations";
 import { FriendComparisonSummary } from "@/components/friend-comparison-summary";
 import { FriendCurrentlyPlaying } from "@/components/friend-currently-playing";
@@ -5,11 +8,13 @@ import { FriendGamesInCommon } from "@/components/friend-games-in-common";
 import { FriendIdentity } from "@/components/friend-identity";
 import { FriendLibrary } from "@/components/friend-library";
 import {
+  isPreviewFriend,
   previewCommonGames,
   previewCurrentlyPlaying,
   previewFriendLibrary,
 } from "@/constants/friend-preview";
 import { colors, theme } from "@/constants/theme";
+import { appHaptics } from "@/lib/haptics";
 import { saveGameToBacklog } from "@/db/repository";
 import { useRevenueCat } from "@/hooks/use-revenuecat";
 import { getGame } from "@/lib/igdb";
@@ -107,6 +112,18 @@ export default function FriendDetailScreen() {
     queryFn: () => getFriendLibrary(friendId!),
     queryKey: ["friend-library", friendId],
   });
+  useFocusedAnalyticsEvent(
+    friendQuery.isError ? "friend_detail_load_failed" : friend ? "friend_detail_viewed" : null,
+    friendId ?? "missing",
+    {},
+    Boolean(friendId && !isPreviewFriend(friendId)),
+  );
+  useFocusedAnalyticsEvent(
+    libraryQuery.isError ? "friend_library_load_failed" : libraryQuery.isSuccess ? "friend_library_ready" : null,
+    friendId ?? "missing",
+    { game_count: libraryQuery.data?.length },
+    Boolean(selectedSection === 1 && friendId && !isPreviewFriend(friendId)),
+  );
   const currentlyPlayingGames =
     currentlyPlayingQuery.data?.length || !__DEV__
       ? (currentlyPlayingQuery.data ?? [])
@@ -146,11 +163,14 @@ export default function FriendDetailScreen() {
   const relationshipMutation = useMutation({
     mutationFn: async (action: RelationshipAction) => {
       if (!friendId) throw new Error(t("Friend not found."));
+      if (!isPreviewFriend(friendId)) trackLifecycleEvent("friend_relationship_update_started", { action });
       return action === "block"
         ? blockFriend(friendId)
         : removeFriend(friendId);
     },
-    onError: (error) => {
+    onError: (error, action) => {
+      if (friendId && !isPreviewFriend(friendId)) trackLifecycleEvent("friend_relationship_update_failed", { action });
+      appHaptics.error(error);
       console.error("Unable to update friendship", error);
       Burnt.toast({
         preset: "error",
@@ -158,6 +178,8 @@ export default function FriendDetailScreen() {
       });
     },
     onSuccess: (_, action) => {
+      if (friendId && !isPreviewFriend(friendId)) trackLifecycleEvent(action === "block" ? "friend_blocked" : "friend_removed");
+      appHaptics.removed();
       void queryClient.invalidateQueries({ queryKey: friendsQueryKey });
       Burnt.toast({
         title: action === "block" ? t("Player blocked") : t("Friend removed"),
@@ -167,15 +189,24 @@ export default function FriendDetailScreen() {
   });
   const addRecommendationMutation = useMutation({
     mutationFn: async (recommendation: FriendLibraryGame) => {
+      if (friendId && !isPreviewFriend(friendId)) trackLifecycleEvent("friend_recommendation_save_started", { game_id: recommendation.igdbId });
       const game = await getGame(recommendation.igdbId);
-      await saveGameToBacklog(game);
+      await saveGameToBacklog(game, { analyticsSource: "friend_recommendation" });
       return recommendation;
     },
     onError: (error) => {
+      if (error instanceof BacklogSaveCancelledError) {
+        if (friendId && !isPreviewFriend(friendId)) trackLifecycleEvent("friend_recommendation_save_cancelled");
+        return;
+      }
+      if (friendId && !isPreviewFriend(friendId)) trackLifecycleEvent("friend_recommendation_save_failed");
+      appHaptics.error(error);
       console.error("Unable to add friend recommendation", error);
       Burnt.toast({ preset: "error", title: t("Unable to add game") });
     },
     onSuccess: (recommendation) => {
+      if (friendId && !isPreviewFriend(friendId)) trackLifecycleEvent("friend_recommendation_saved", { game_id: recommendation.igdbId });
+      appHaptics.saved();
       queryClient.setQueryData<FriendLibraryGame[]>(
         ["friend-backlog-recommendations", friendId],
         (current) =>
@@ -194,6 +225,7 @@ export default function FriendDetailScreen() {
   const unlockComparison = useCallback(async () => {
     if (isPro || isUnlockingComparison) return;
     if (!isConfigured || isRevenueCatLoading) {
+      appHaptics.warning();
       Burnt.toast({
         preset: "error",
         title: t("Joylogue Pro is still loading"),
@@ -203,7 +235,7 @@ export default function FriendDetailScreen() {
 
     try {
       setIsUnlockingComparison(true);
-      await presentPaywallIfNeeded();
+      await presentPaywallIfNeeded({ source: "friend_comparison", trigger: "comparison" });
     } catch (error) {
       console.error("Unable to open Joylogue Pro", error);
       Burnt.toast({
@@ -226,6 +258,7 @@ export default function FriendDetailScreen() {
     (action: RelationshipAction) => {
       if (!friend) return;
 
+      appHaptics.warning();
       const isBlock = action === "block";
       Alert.alert(
         isBlock
@@ -250,6 +283,7 @@ export default function FriendDetailScreen() {
   const openRelationshipMenu = useCallback(() => {
     if (!friend || relationshipMutation.isPending) return;
 
+    appHaptics.menuOpen();
     if (process.env.EXPO_OS === "ios") {
       ActionSheetIOS.showActionSheetWithOptions(
         {
@@ -321,7 +355,10 @@ export default function FriendDetailScreen() {
                       ] as const).map(([value, label]) =>
                         createFilterAction({
                           label,
-                          onPress: () => setLibraryFilter(value),
+                          onPress: () => {
+                            if (libraryFilter !== value && friendId && !isPreviewFriend(friendId) && libraryQuery.data?.length) trackLifecycleEvent("friend_library_filter_changed", { filter: value });
+                            setLibraryFilter(value);
+                          },
                           selected: libraryFilter === value,
                         }),
                       ),
@@ -333,17 +370,26 @@ export default function FriendDetailScreen() {
                     items: [
                       createFilterAction({
                         label: t("Shared order"),
-                        onPress: () => setLibrarySort("default"),
+                        onPress: () => {
+                          if (librarySort !== "default" && friendId && !isPreviewFriend(friendId) && libraryQuery.data?.length) trackLifecycleEvent("friend_library_sort_changed", { sort: "default" });
+                          setLibrarySort("default");
+                        },
                         selected: librarySort === "default",
                       }),
                       createFilterAction({
                         label: t("Highest rated"),
-                        onPress: () => setLibrarySort("rating"),
+                        onPress: () => {
+                          if (librarySort !== "rating" && friendId && !isPreviewFriend(friendId) && libraryQuery.data?.length) trackLifecycleEvent("friend_library_sort_changed", { sort: "rating" });
+                          setLibrarySort("rating");
+                        },
                         selected: librarySort === "rating",
                       }),
                       createFilterAction({
                         label: t("Title"),
-                        onPress: () => setLibrarySort("title"),
+                        onPress: () => {
+                          if (librarySort !== "title" && friendId && !isPreviewFriend(friendId) && libraryQuery.data?.length) trackLifecycleEvent("friend_library_sort_changed", { sort: "title" });
+                          setLibrarySort("title");
+                        },
                         selected: librarySort === "title",
                       }),
                     ],
@@ -364,6 +410,8 @@ export default function FriendDetailScreen() {
       ]),
     });
   }, [
+    friendId,
+    libraryQuery.data?.length,
     friend,
     libraryFilter,
     librarySort,
@@ -386,6 +434,9 @@ export default function FriendDetailScreen() {
             appearance="dark"
             onChange={(event) => {
               const nextSection = event.nativeEvent.selectedSegmentIndex;
+              if (nextSection === selectedSection) return;
+              appHaptics.selection();
+              if (friendId && !isPreviewFriend(friendId)) trackLifecycleEvent("friend_section_changed", { section: nextSection === 0 ? "comparison" : "library" });
               setSelectedSection(nextSection);
               if (nextSection === 0) setLibrarySearch("");
             }}

@@ -1,3 +1,5 @@
+import { useHapticReducedMotion } from "@/hooks/use-haptic-reduced-motion";
+import { scheduleOnRN } from "react-native-worklets";
 import {
   Canvas,
   Circle,
@@ -7,10 +9,9 @@ import {
 } from "@shopify/react-native-skia";
 import { StyleSheet, View } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
-import { Presets, useRealtimeComposer } from "react-native-pulsar";
+import { useRealtimeComposer } from "@/lib/pulsar";
 import {
   Easing,
-  runOnJS,
   useDerivedValue,
   useReducedMotion,
   useSharedValue,
@@ -29,6 +30,7 @@ const MAJOR_MILESTONES = [0, 0.25, 0.5, 0.75, 1] as const;
 const TICK_HYSTERESIS = 0.015;
 
 type ProgressArcProps = {
+  disabled?: boolean;
   initialValue: number;
   onCommit: (value: number) => void;
   size: number;
@@ -75,6 +77,7 @@ function crossedTenPercentStep(previous: number, next: number) {
 }
 
 export function ProgressArc({
+  disabled = false,
   initialValue,
   onCommit,
   size,
@@ -89,6 +92,7 @@ export function ProgressArc({
   const lastTickProgress = useSharedValue(progress.value);
   const isScrubbing = useSharedValue(false);
   const realtimeHaptics = useRealtimeComposer();
+  const hapticReducedMotion = useHapticReducedMotion();
   const reduceMotion = useReducedMotion();
   const arcPath = Skia.PathBuilder.Make()
     .addArc(
@@ -117,7 +121,7 @@ export function ProgressArc({
 
   function commitAccessibilityValue(value: number) {
     const nextValue = clamp(value, 0, 100);
-    if (nextValue === initialValue) return;
+    if (disabled || nextValue === initialValue) return;
 
     progress.set(
       reduceMotion
@@ -127,11 +131,11 @@ export function ProgressArc({
             easing: Easing.out(Easing.cubic),
           }),
     );
-    Presets.System.selection();
     onCommit(nextValue);
   }
 
   const scrubGesture = Gesture.Pan()
+    .enabled(!disabled)
     .minDistance(0)
     .onBegin((event) => {
       const distance = Math.hypot(event.x - center, event.y - center);
@@ -142,7 +146,7 @@ export function ProgressArc({
       progress.set(nextProgress);
       lastScrubProgress.value = nextProgress;
       lastTickProgress.value = nextProgress;
-      realtimeHaptics.set(0.025, 0.36, true);
+      if (!hapticReducedMotion.get()) realtimeHaptics.set(0.025, 0.36, true);
     })
     .onUpdate((event) => {
       if (!isScrubbing.value) return;
@@ -152,7 +156,7 @@ export function ProgressArc({
       progress.set(nextProgress);
       lastScrubProgress.value = nextProgress;
       const speed = Math.min(Math.hypot(event.velocityX, event.velocityY) / 1800, 1);
-      realtimeHaptics.set(0.02 + speed * 0.05, 0.34 + nextProgress * 0.18);
+      if (!hapticReducedMotion.get()) realtimeHaptics.set(0.02 + speed * 0.05, 0.34 + nextProgress * 0.18);
 
       const crossedMajor = crossedMajorMilestone(
         previousProgress,
@@ -183,8 +187,8 @@ export function ProgressArc({
     .onEnd(() => {
       if (!isScrubbing.value) return;
       realtimeHaptics.stop();
-      realtimeHaptics.playDiscrete(0.17, 0.66);
-      runOnJS(onCommit)(Math.round(progress.value * 100));
+      const nextValue = Math.round(progress.get() * 100);
+      if (nextValue !== initialValue) scheduleOnRN(onCommit, nextValue);
     })
     .onFinalize((_event, success) => {
       if (!isScrubbing.value) return;

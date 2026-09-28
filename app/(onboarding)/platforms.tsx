@@ -1,3 +1,4 @@
+import { trackLifecycleEvent } from "@/services/lifecycle-events";
 import { useRouter } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { PressableScale } from "pressto";
@@ -10,7 +11,6 @@ import {
   useWindowDimensions,
   View,
 } from "react-native";
-import { Presets } from "react-native-pulsar";
 import Animated, {
   Easing,
   FadeIn,
@@ -26,6 +26,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { PlatformIcon } from "@/components/platform-icon";
 import { OnboardingProgress } from "@/components/onboarding-progress";
 import { colors, theme } from "@/constants/theme";
+import { appHaptics } from "@/lib/haptics";
 import { platformPreferences } from "@/lib/platform-preferences";
 import { useOnboarding } from "@/providers/onboarding-provider";
 
@@ -64,7 +65,7 @@ function PlatformTile({
         easing: Easing.bezier(0.23, 1, 0.32, 1),
       }),
     );
-    Presets.System.selection();
+    appHaptics.selection();
     onPress();
   };
 
@@ -156,19 +157,18 @@ export default function PlatformSelectionScreen() {
   const tileWidth = (width - PAGE_PADDING * 2 - TILE_GAP) / 2;
 
   const togglePlatform = (platformId: string) => {
-    setSelectedPlatforms((current) => {
-      const next = current.includes(platformId)
-        ? current.filter((id) => id !== platformId)
-        : [...current, platformId];
-      void savePlatforms(next).catch(() => undefined);
-      return next;
-    });
+    const next = selectedPlatforms.includes(platformId)
+      ? selectedPlatforms.filter((id) => id !== platformId)
+      : [...selectedPlatforms, platformId];
+    setSelectedPlatforms(next);
+    void savePlatforms(next).catch(() => undefined);
   };
 
   async function openGamePicker(platformIds: string[]) {
     await savePlatforms(platformIds);
     await setStep("games");
-    Presets.snap();
+    if (platformIds.length === 0) trackLifecycleEvent("onboarding_step_skipped", { step: "platforms" });
+    appHaptics.advance();
     router.push("/(onboarding)/games");
   }
 

@@ -7,6 +7,7 @@ import { Text } from "@/components/Themed";
 import { PlatformIcon } from "@/components/platform-icon";
 import type { GamePlatform } from "@/constants/game-platforms";
 import { colors, theme } from "@/constants/theme";
+import { appHaptics } from "@/lib/haptics";
 import type { TranslationKey } from "@/localization/resources";
 
 type PlatformBrowseCardProps = {
@@ -30,7 +31,10 @@ export function PlatformBrowseCard({
     <PressableScale
       accessibilityLabel={t("Browse {{label}} games", { label })}
       accessibilityRole="button"
-      onPress={onPress}
+      onPress={() => {
+        appHaptics.navigate();
+        onPress();
+      }}
       onPressIn={() => setPressed(true)}
       onPressOut={() => setPressed(false)}
       style={[styles.card, style]}

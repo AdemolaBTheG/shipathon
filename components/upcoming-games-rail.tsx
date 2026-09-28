@@ -15,6 +15,7 @@ import {
 import { Text } from "@/components/Themed";
 import { GameCoverPlaceholder } from "@/components/game-cover-placeholder";
 import { HomeRailHeading } from "@/components/home-rail-heading";
+import { appHaptics } from "@/lib/haptics";
 import { colors, theme } from "@/constants/theme";
 import { getHomeRailCoverMetrics } from "@/lib/home-rail-layout";
 import type { GameSearchResult } from "@/lib/igdb";
@@ -128,8 +129,9 @@ function UpcomingGameCard({
 
   return (
     <Link
+      onPress={appHaptics.navigate}
       asChild
-      href={{ pathname: "/game/[id]", params: { id: String(game.id) } }}
+      href={{ pathname: "/game/[id]", params: { id: String(game.id), source: "upcoming" } }}
     >
       <Link.Trigger>
         <Pressable

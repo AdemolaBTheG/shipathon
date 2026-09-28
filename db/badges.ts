@@ -1,3 +1,4 @@
+import { trackLifecycleEvent } from "@/services/lifecycle-events";
 import { eq, isNull } from "drizzle-orm";
 
 import {
@@ -72,6 +73,9 @@ export async function syncBadgeUnlocks(): Promise<BadgeUnlock[]> {
       ...unlock,
       badgeId: unlock.badgeId as BadgeId,
     }));
+    for (const unlock of unlocks) {
+      trackLifecycleEvent("badge_unlocked", { badge_id: unlock.badgeId, tier: unlock.tier });
+    }
     publishBadgeUnlocks(unlocks);
     return unlocks;
   }

@@ -10,17 +10,16 @@ import {
   Text,
   View,
 } from "react-native";
-import { usePostHog } from "posthog-react-native";
-import { Presets } from "react-native-pulsar";
+import { trackLifecycleEvent } from "@/services/lifecycle-events";
 import { useTranslation } from "react-i18next";
 
 import { RatingScrubber } from "@/components/rating-scrubber";
 import { colors } from "@/constants/theme";
 import { getBacklog, updateBacklogRating } from "@/db/repository";
+import { appHaptics } from "@/lib/haptics";
 
 export default function RatingScreen() {
   const { t } = useTranslation();
-  const posthog = usePostHog();
   const { id } = useLocalSearchParams<{ id: string }>();
   const gameId = Number(id);
   const hasValidGameId = Number.isInteger(gameId);
@@ -46,6 +45,7 @@ export default function RatingScreen() {
 
         const savedGame = backlog.find((item) => item.igdbId === gameId);
         if (!savedGame) {
+          trackLifecycleEvent("rating_load_failed", { game_id: gameId, reason: "not_saved" });
           router.back();
           return;
         }
@@ -56,6 +56,7 @@ export default function RatingScreen() {
       })
       .catch(() => {
         if (active) {
+          trackLifecycleEvent("rating_load_failed", { game_id: gameId, reason: "read_failed" });
           setError(t("Unable to load rating"));
           setIsLoading(false);
         }
@@ -71,16 +72,15 @@ export default function RatingScreen() {
 
     setIsSaving(true);
     try {
+      trackLifecycleEvent("rating_save_requested", { game_id: game.igdbId, rating: nextRating });
       await updateBacklogRating(game.igdbId, nextRating);
-      posthog.capture("rating_set", {
-        game_id: game.igdbId,
-        rating: nextRating,
-      });
+
       setRating(nextRating);
-      Presets.snap();
+      appHaptics.rated();
       router.back();
     } catch (ratingError) {
-      Presets.System.notificationError();
+      trackLifecycleEvent("rating_save_failed", { game_id: game.igdbId });
+      appHaptics.error(ratingError);
       Burnt.toast({
         preset: "error",
         title:
@@ -98,15 +98,15 @@ export default function RatingScreen() {
 
     setIsSaving(true);
     try {
+      trackLifecycleEvent("rating_remove_requested", { game_id: game.igdbId });
       await updateBacklogRating(game.igdbId, null);
-      posthog.capture("rating_removed", {
-        game_id: game.igdbId,
-      });
+
       setRating(null);
-      Presets.latch();
+      appHaptics.removed();
       router.back();
     } catch (ratingError) {
-      Presets.System.notificationError();
+      trackLifecycleEvent("rating_remove_failed", { game_id: game.igdbId });
+      appHaptics.error(ratingError);
       Burnt.toast({
         preset: "error",
         title:

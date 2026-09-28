@@ -1,3 +1,4 @@
+import { appHaptics } from "@/lib/haptics";
 import type { SkImage } from "@shopify/react-native-skia";
 import {
   BlurMask,
@@ -20,7 +21,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AccessibilityActionEvent, LayoutChangeEvent } from "react-native";
 import { StyleSheet, View } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
-import { Presets } from "react-native-pulsar";
+import { Presets } from "@/lib/pulsar";
 import Animated, {
   cancelAnimation,
   Easing,
@@ -252,7 +253,7 @@ export function PolishableBadgeMedallion({
 
   const notifyPolished = useCallback(() => {
     if (!mountedRef.current) return;
-    Presets.rebound();
+    appHaptics.badge();
     setIsPolished(true);
     onPolished?.();
   }, [onPolished]);

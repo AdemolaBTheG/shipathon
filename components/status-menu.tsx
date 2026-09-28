@@ -29,7 +29,8 @@ export function StatusMenu({ onChange, status }: StatusMenuProps) {
           undefined,
           statusOptions.map((option) => ({
             onPress: () => {
-              appHaptics.confirm();
+              if (option.value === status) return;
+              appHaptics.selection();
               onChange(option.value);
             },
             text: t(option.label),

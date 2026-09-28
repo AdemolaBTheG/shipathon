@@ -1,5 +1,6 @@
 import { InviteHero } from "@/components/invite-hero";
 import { colors, theme } from "@/constants/theme";
+import { appHaptics } from "@/lib/haptics";
 import {
   getInvitePreview,
   sendFriendRequest,
@@ -9,14 +10,15 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import * as Burnt from "burnt";
 import {
   Stack,
+  useIsFocused,
   useLocalSearchParams,
   useNavigation,
   useRouter,
 } from "expo-router";
 import { SymbolView } from "expo-symbols";
 import { PressableScale } from "pressto";
-import { usePostHog } from "posthog-react-native";
-import { useLayoutEffect } from "react";
+import { trackLifecycleEvent } from "@/services/lifecycle-events";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import {
   ActivityIndicator,
@@ -45,6 +47,8 @@ const actionContent: Record<
 type AppRouter = ReturnType<typeof useRouter>;
 
 function dismissInvite(router: AppRouter) {
+  trackLifecycleEvent("invite_dismissed");
+  appHaptics.dismissed();
   if (router.canGoBack()) {
     router.back();
   } else {
@@ -54,7 +58,8 @@ function dismissInvite(router: AppRouter) {
 
 export default function InviteScreen() {
   const { t } = useTranslation();
-  const posthog = usePostHog();
+  const isFocused = useIsFocused();
+  const viewed = useRef<string | null>(null);
   const { token: tokenParam } = useLocalSearchParams<{
     token?: string | string[];
   }>();
@@ -71,6 +76,7 @@ export default function InviteScreen() {
   const requestMutation = useMutation({
     mutationFn: () => sendFriendRequest(token!),
     onError: (error) => {
+      appHaptics.error(error);
       console.error("Unable to send friend request", error);
       Burnt.toast({
         preset: "error",
@@ -78,7 +84,7 @@ export default function InviteScreen() {
       });
     },
     onSuccess: () => {
-      posthog.capture("friend_request_sent");
+      appHaptics.shared();
       Burnt.toast({ title: t("Friend request sent") });
     },
   });
@@ -88,6 +94,17 @@ export default function InviteScreen() {
     : (preview?.relationshipStatus ?? "available");
   const action = actionContent[relationshipStatus];
   const actionLabel = t(action.label);
+
+  useEffect(() => {
+    if (!isFocused || (previewQuery.isPending && token)) return;
+    const key = `${token}:${previewQuery.isError ? "error" : preview?.relationshipStatus}`;
+    if (viewed.current === key) return;
+    viewed.current = key;
+    trackLifecycleEvent(previewQuery.isError || !token ? "invite_preview_failed" : "invite_preview_viewed", {
+      relationship_status: preview?.relationshipStatus,
+      shared_game_count: preview?.sharedGameCount,
+    });
+  }, [isFocused, preview?.relationshipStatus, preview?.sharedGameCount, previewQuery.isError, previewQuery.isPending, token]);
 
   useLayoutEffect(() => {
     navigation.setOptions({
@@ -176,7 +193,11 @@ export default function InviteScreen() {
               disabled={
                 relationshipStatus !== "available" || requestMutation.isPending
               }
-              onPress={() => requestMutation.mutate()}
+              onPress={() => {
+                if (relationshipStatus !== "available" || requestMutation.isPending) return;
+                appHaptics.primary();
+                requestMutation.mutate();
+              }}
               style={[
                 styles.primaryButton,
                 relationshipStatus !== "available" &&

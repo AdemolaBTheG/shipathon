@@ -1,3 +1,7 @@
+import { trackLifecycleEvent } from "@/services/lifecycle-events";
+import { getAnalyticsLinkSource } from "@/lib/discovery-analytics";
+import { BacklogSaveCancelledError } from "@/lib/backlog-save-limit";
+import { appHaptics } from "@/lib/haptics";
 import { AnimatedCardGlow } from "@/components/animated-card-glow";
 import { LinkResolutionResult } from "@/components/link-resolution-result";
 import { colors, theme } from "@/constants/theme";
@@ -24,7 +28,6 @@ import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useIncomingShare } from "expo-sharing";
 import { SymbolView } from "expo-symbols";
 import { PressableOpacity, PressableScale } from "pressto";
-import { usePostHog } from "posthog-react-native";
 import { PAYWALL_RESULT } from "react-native-purchases-ui";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
 import {
@@ -36,7 +39,6 @@ import {
   useWindowDimensions,
   View,
 } from "react-native";
-import { Presets, Settings } from "react-native-pulsar";
 import Animated, {
   FadeIn,
   FadeInUp,
@@ -81,7 +83,6 @@ function extractSharedWebUrl(value: string) {
 
 export default function AddScreen() {
   const { t } = useTranslation();
-  const posthog = usePostHog();
   const router = useRouter();
   const {
     isConfigured,
@@ -125,14 +126,17 @@ export default function AddScreen() {
     null,
   );
   const resolveControllerRef = useRef<AbortController | null>(null);
+  const captureSource = incomingShare === "1" ? "share_sheet" : paste === "1" ? "widget" : "manual";
   const insets = useSafeAreaInsets();
   const nativeBackItems = createNativeBackItems({
     onPress: () => router.back(),
   });
   useEffect(() => {
-    Settings.preloadPresets(["Sweep", "Nudge"]);
     return () => {
-      resolveControllerRef.current?.abort();
+      if (resolveControllerRef.current) {
+        resolveControllerRef.current.abort();
+        appHaptics.stop();
+      }
       if (incomingActionTimerRef.current) {
         clearTimeout(incomingActionTimerRef.current);
       }
@@ -144,13 +148,14 @@ export default function AddScreen() {
     const normalizedUrl = normalizeWebUrl(clipboardValue);
 
     if (!normalizedUrl) {
-      Presets.System.notificationWarning();
+      trackLifecycleEvent("game_link_input_invalid", { source: captureSource });
+      appHaptics.warning();
       setError(t("Copy a valid web link first."));
       Burnt.toast({ preset: "error", title: t("No valid link found") });
       return;
     }
 
-    Presets.System.selection();
+    appHaptics.selection();
     setLink(normalizedUrl);
     setError(null);
   };
@@ -161,88 +166,113 @@ export default function AddScreen() {
     const normalizedUrl = normalizeWebUrl(value);
 
     if (!normalizedUrl) {
-      Presets.System.notificationWarning();
+      trackLifecycleEvent("game_link_input_invalid", { source: captureSource });
+      appHaptics.warning();
       setError(
         t("Enter a valid TikTok, Instagram, YouTube, store, or web link."),
       );
       return;
     }
 
-    let shouldConsumeRecognition = false;
-    if (!isPro) {
-      const cachedResolution = await getCachedLinkResolution(
-        normalizedUrl,
-      ).catch((cacheError) => {
-        console.warn("Unable to check the link resolution cache", cacheError);
-        return null;
-      });
-
-      if (!cachedResolution) {
-        const usage = await getMonthlyFeatureUsage(
-          AI_LINK_RECOGNITION_FEATURE,
-        ).catch((usageError) => {
-          console.warn("Unable to read link recognition usage", usageError);
-          return null;
-        });
-
-        if (
-          usage &&
-          usage.count >= FREE_AI_LINK_RECOGNITIONS_PER_MONTH
-        ) {
-          if (
-            isRevenueCatLoading ||
-            !isSupported ||
-            !isConfigured
-          ) {
-            const message = t(
-              "You used your 3 free link detections this month. Joylogue Pro is unavailable right now.",
-            );
-            setError(message);
-            Burnt.toast({ preset: "error", title: message });
-            return;
-          }
-
-          try {
-            const result = await presentPaywallIfNeeded();
-            const unlocked =
-              result === PAYWALL_RESULT.PURCHASED ||
-              result === PAYWALL_RESULT.RESTORED ||
-              result === PAYWALL_RESULT.NOT_PRESENTED;
-
-            if (!unlocked) {
-              setError(
-                t(
-                  "You used your 3 free link detections this month. Upgrade to Joylogue Pro for unlimited detection.",
-                ),
-              );
-              return;
-            }
-          } catch (paywallError) {
-            console.error("Unable to open Joylogue Pro", paywallError);
-            const message = t("Unable to open Joylogue Pro");
-            setError(message);
-            Burnt.toast({ preset: "error", title: message });
-            return;
-          }
-        } else {
-          shouldConsumeRecognition = true;
-        }
-      }
-    }
-
-    Keyboard.dismiss();
-    setError(null);
-    setResolution(null);
-    setSelectedGame(null);
-    setIsResolving(true);
-    Presets.sweep();
+    const eventContext = { source: captureSource, link_source: getAnalyticsLinkSource(normalizedUrl) };
+    trackLifecycleEvent("game_link_resolution_requested", eventContext);
+    let requestStartedAt: number | null = null;
+    let requestSettled = false;
     const controller = new AbortController();
+    const onAbort = () => {
+      if (!requestSettled) {
+        requestSettled = true;
+        trackLifecycleEvent("game_link_resolution_cancelled", { ...eventContext, phase: requestStartedAt === null ? "access_check" : "resolving" });
+      }
+    };
+    controller.signal.addEventListener("abort", onAbort, { once: true });
     resolveControllerRef.current = controller;
+    const isCurrentRequest = () =>
+      !controller.signal.aborted && resolveControllerRef.current === controller;
 
     try {
+      let shouldConsumeRecognition = false;
+      if (!isPro) {
+        const cachedResolution = await getCachedLinkResolution(
+          normalizedUrl,
+        ).catch((cacheError) => {
+          console.warn("Unable to check the link resolution cache", cacheError);
+          return null;
+        });
+        if (!isCurrentRequest()) return;
+
+        if (!cachedResolution) {
+          const usage = await getMonthlyFeatureUsage(
+            AI_LINK_RECOGNITION_FEATURE,
+          ).catch((usageError) => {
+            console.warn("Unable to read link recognition usage", usageError);
+            return null;
+          });
+          if (!isCurrentRequest()) return;
+
+          if (
+            usage &&
+            usage.count >= FREE_AI_LINK_RECOGNITIONS_PER_MONTH
+          ) {
+            if (
+              isRevenueCatLoading ||
+              !isSupported ||
+              !isConfigured
+            ) {
+              trackLifecycleEvent("game_link_resolution_blocked", { ...eventContext, reason: "pro_unavailable", free_limit: FREE_AI_LINK_RECOGNITIONS_PER_MONTH });
+              appHaptics.warning();
+              const message = t(
+                "You used your 3 free link detections this month. Joylogue Pro is unavailable right now.",
+              );
+              setError(message);
+              Burnt.toast({ preset: "error", title: message });
+              return;
+            }
+
+            try {
+              const result = await presentPaywallIfNeeded({ source: "link_resolution", trigger: "monthly_limit", free_limit: FREE_AI_LINK_RECOGNITIONS_PER_MONTH });
+              if (!isCurrentRequest()) return;
+              const unlocked =
+                result === PAYWALL_RESULT.PURCHASED ||
+                result === PAYWALL_RESULT.RESTORED ||
+                result === PAYWALL_RESULT.NOT_PRESENTED;
+
+              if (!unlocked) {
+                trackLifecycleEvent("game_link_resolution_blocked", { ...eventContext, reason: "paywall_dismissed", free_limit: FREE_AI_LINK_RECOGNITIONS_PER_MONTH });
+                setError(
+                  t(
+                    "You used your 3 free link detections this month. Upgrade to Joylogue Pro for unlimited detection.",
+                  ),
+                );
+                return;
+              }
+            } catch (paywallError) {
+              if (!isCurrentRequest()) return;
+              trackLifecycleEvent("game_link_resolution_blocked", { ...eventContext, reason: "paywall_error" });
+              console.error("Unable to open Joylogue Pro", paywallError);
+              const message = t("Unable to open Joylogue Pro");
+              setError(message);
+              Burnt.toast({ preset: "error", title: message });
+              return;
+            }
+          } else {
+            shouldConsumeRecognition = true;
+          }
+        }
+      }
+
+      Keyboard.dismiss();
+      setError(null);
+      setResolution(null);
+      setSelectedGame(null);
+      setIsResolving(true);
+      appHaptics.resolveStart();
+      requestStartedAt = Date.now();
+      trackLifecycleEvent("game_link_resolution_started", eventContext);
       const resolution = await resolveGameLink(normalizedUrl, {
         signal: controller.signal,
       });
+      if (!isCurrentRequest()) return;
 
       if (shouldConsumeRecognition) {
         await incrementMonthlyFeatureUsage(
@@ -252,6 +282,17 @@ export default function AddScreen() {
         });
       }
 
+      if (!isCurrentRequest()) return;
+
+      requestSettled = true;
+      trackLifecycleEvent("game_link_resolved", {
+        ...eventContext,
+        resolution_status: resolution.status,
+        candidate_count: resolution.candidates.length,
+        game_id: resolution.game?.id,
+        source_kind: resolution.detection.sourceKind,
+        duration_ms: Date.now() - requestStartedAt,
+      });
       const hasResult =
         (resolution.status === "matched" && resolution.game) ||
         (resolution.status === "needs-confirmation" &&
@@ -262,31 +303,29 @@ export default function AddScreen() {
           console.warn("Unable to check the backlog", backlogError);
           return [];
         });
+        if (!isCurrentRequest()) return;
 
         setSavedGameIds(new Set(backlog.map((item) => item.igdbId)));
-        posthog.capture("game_link_resolved", {
-          resolution_status: resolution.status,
-          candidate_count: resolution.candidates.length,
-        });
         setResolution(resolution);
         setSelectedGame(null);
         setIsResolving(false);
-        Settings.stopHaptics();
+        appHaptics.stop();
         if (resolution.status === "matched") {
-          Presets.System.notificationSuccess();
+          appHaptics.resolveMatch();
         } else {
-          Presets.nudge();
+          appHaptics.primary();
         }
         return;
       }
 
-      Settings.stopHaptics();
-      Presets.nudge();
+      appHaptics.stop();
+      appHaptics.resolveEmpty();
       Burnt.toast({
         title: resolution.query
           ? t("Choose the matching game")
           : t("Search for the game by title"),
       });
+      trackLifecycleEvent("game_link_search_fallback", { ...eventContext, reason: "no_match" });
       router.dismissTo({
         pathname: "/(tabs)/(search)",
         params: {
@@ -296,13 +335,24 @@ export default function AddScreen() {
         },
       });
     } catch (requestError) {
+      if (!isCurrentRequest()) return;
+
       if (
         requestError instanceof LinkResolutionRequestError &&
         requestError.code === "ABORTED"
       ) {
+        onAbort();
+        appHaptics.stop();
         return;
       }
 
+      requestSettled = true;
+      trackLifecycleEvent("game_link_resolution_failed", {
+        ...eventContext,
+        error_code: requestError instanceof LinkResolutionRequestError ? requestError.code ?? "http_error" : "unknown",
+        http_status: requestError instanceof LinkResolutionRequestError ? requestError.status : undefined,
+        duration_ms: requestStartedAt === null ? undefined : Date.now() - requestStartedAt,
+      });
       const shouldFallbackToSearch =
         requestError instanceof LinkResolutionRequestError &&
         (requestError.code === "POLL_TIMEOUT" ||
@@ -310,11 +360,12 @@ export default function AddScreen() {
           requestError.status === 502 ||
           requestError.status === 504);
       if (shouldFallbackToSearch) {
-        Settings.stopHaptics();
-        Presets.nudge();
+        appHaptics.stop();
+        appHaptics.resolveEmpty();
         Burnt.toast({
           title: t("Search by title while the link is unavailable"),
         });
+        trackLifecycleEvent("game_link_search_fallback", { ...eventContext, reason: "request_unavailable" });
         router.dismissTo({
           pathname: "/(tabs)/(search)",
           params: { add: "1", sourceUrl: normalizedUrl },
@@ -322,16 +373,18 @@ export default function AddScreen() {
         return;
       }
 
-      Settings.stopHaptics();
-      Presets.System.notificationError();
+      appHaptics.stop();
+      appHaptics.error(requestError);
       console.error("Unable to analyze link", requestError);
       const message = t("Unable to analyze this link");
       setError(message);
       setIsResolving(false);
       Burnt.toast({ preset: "error", title: message });
     } finally {
+      controller.signal.removeEventListener("abort", onAbort);
       if (resolveControllerRef.current === controller) {
         resolveControllerRef.current = null;
+        if (!controller.signal.aborted) setIsResolving(false);
       }
     }
   };
@@ -343,16 +396,13 @@ export default function AddScreen() {
 
     setSavingGameId(game.id);
     try {
-      await saveGameToBacklog(game, { sourceUrl: resolution.sourceUrl });
-      posthog.capture("game_added", {
-        game_id: game.id,
-        source: "link_resolution",
-      });
+      await saveGameToBacklog(game, { sourceUrl: resolution.sourceUrl, analyticsSource: "link_resolution" });
       setSavedGameIds((current) => new Set(current).add(game.id));
-      Presets.System.notificationSuccess();
+      appHaptics.saved();
       Burnt.toast({ title: t("Added to backlog") });
     } catch (saveError) {
-      Presets.System.notificationError();
+      if (saveError instanceof BacklogSaveCancelledError) return;
+      appHaptics.error(saveError);
       Burnt.toast({
         preset: "error",
         title:
@@ -366,6 +416,8 @@ export default function AddScreen() {
   };
 
   const resetResolution = () => {
+    trackLifecycleEvent("game_link_resolution_reset", { source: captureSource, resolution_status: resolution?.status });
+    appHaptics.selection();
     setResolution(null);
     setSelectedGame(null);
     setLink("");
@@ -375,7 +427,7 @@ export default function AddScreen() {
   const resolveIncomingShare = useEffectEvent((sharedUrl: string) => {
     resolveControllerRef.current?.abort();
     resolveControllerRef.current = null;
-    Settings.stopHaptics();
+    appHaptics.stop();
     setLink(sharedUrl);
     setError(null);
     void continueToSearch(sharedUrl);
@@ -392,13 +444,9 @@ export default function AddScreen() {
         if (!active) return;
 
         const sharedUrl = extractSharedWebUrl(clipboardValue);
-        posthog.capture("widget_quick_save_opened", {
-          clipboard_has_url: Boolean(sharedUrl),
-          source: source ?? "widget",
-        });
 
         if (!sharedUrl) {
-          Presets.System.notificationWarning();
+          appHaptics.warning();
           setError(t("Copy a TikTok, YouTube, store, or web link first."));
           return;
         }
@@ -411,7 +459,7 @@ export default function AddScreen() {
       })
       .catch((clipboardError) => {
         if (!active) return;
-        Presets.System.notificationWarning();
+        appHaptics.warning();
         setError(t("Joylogue couldn't read the copied link."));
         if (__DEV__) {
           console.warn("Unable to read Quick Save clipboard content.", clipboardError);
@@ -421,7 +469,7 @@ export default function AddScreen() {
     return () => {
       active = false;
     };
-  }, [paste, posthog, resolveClipboard, source, t]);
+  }, [paste, resolveClipboard, source, t]);
 
   useEffect(() => {
     if (incomingShare !== "1") return;
@@ -438,6 +486,7 @@ export default function AddScreen() {
     if (sharedUrl) {
       if (handledIncomingShareRef.current === sharedUrl) return;
 
+      trackLifecycleEvent("game_link_share_received", { link_source: getAnalyticsLinkSource(sharedUrl) });
       handledIncomingShareRef.current = sharedUrl;
       clearSharedPayloads();
       incomingActionTimerRef.current = setTimeout(() => {
@@ -449,11 +498,12 @@ export default function AddScreen() {
 
     if (isIncomingShareResolving || handledIncomingShareRef.current) return;
 
+    trackLifecycleEvent("game_link_input_invalid", { source: "share_sheet", reason: incomingShareError ? "share_read_failed" : "no_web_link" });
     handledIncomingShareRef.current = "invalid-share";
     clearSharedPayloads();
     incomingActionTimerRef.current = setTimeout(() => {
       incomingActionTimerRef.current = null;
-      Presets.System.notificationWarning();
+      appHaptics.warning();
       setError(
         incomingShareError
           ? t("Unable to read the shared link.")
@@ -483,10 +533,14 @@ export default function AddScreen() {
       <LinkResolutionResult
         onAdd={(game) => void addResolvedGame(game)}
         onChoose={(game) => {
-          Presets.System.selection();
+          appHaptics.selection();
+          trackLifecycleEvent("game_link_candidate_selected", { game_id: game.id, source: captureSource, candidate_position: resolution.candidates.findIndex((candidate) => candidate.id === game.id) + 1 });
           setSelectedGame(game);
         }}
-        onOpenDetails={() => Presets.System.selection()}
+        onOpenDetails={() => {
+          trackLifecycleEvent("game_link_details_opened", { game_id: selectedGame?.id ?? resolution.game?.id ?? resolution.candidates[0]?.id, source: captureSource });
+          appHaptics.navigate();
+        }}
         onReset={resetResolution}
         resolution={resolution}
         reduceMotion={reduceMotion}
@@ -514,7 +568,7 @@ export default function AddScreen() {
                       "Returns to the list without clearing the shared link",
                     ),
                     onPress: () => {
-                      Presets.System.selection();
+                      appHaptics.selection();
                       setSelectedGame(null);
                     },
                   },

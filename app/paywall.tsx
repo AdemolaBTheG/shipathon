@@ -9,7 +9,11 @@ import RevenueCatUI from "react-native-purchases-ui";
 
 import { colors, theme } from "@/constants/theme";
 import { useRevenueCat } from "@/hooks/use-revenuecat";
+import { commerceErrorProperties, createPaywallAnalyticsSession, purchasePackageProperties } from "@/lib/commerce-analytics";
+import { appHaptics } from "@/lib/haptics";
+import { revenueCatConfig } from "@/lib/revenuecat-config";
 import { useOnboarding } from "@/providers/onboarding-provider";
+import { trackLifecycleEvent } from "@/services/lifecycle-events";
 
 function getErrorMessage(error: unknown, fallback: string) {
   console.error("RevenueCat operation failed", error);
@@ -24,13 +28,24 @@ export default function PaywallScreen() {
     isLoading,
     isPro,
     isSupported,
+    isUsingTestStore,
     refresh,
   } = useRevenueCat();
   const didFinish = useRef(false);
+  const analytics = useRef<ReturnType<typeof createPaywallAnalyticsSession> | null>(null);
+  const unavailableReason = useRef<string | null>(null);
+  const purchaseProperties = useRef<ReturnType<typeof purchasePackageProperties>>({});
   const [isRefreshing, setIsRefreshing] = useState(false);
   const { completeOnboarding } = useOnboarding();
+  const eventProperties = {
+    source: "onboarding",
+    trigger: "onboarding_complete",
+    billing_surface: "embedded_paywall",
+    offering_id: currentOffering?.identifier,
+    is_test_store: isUsingTestStore,
+  };
 
-  const finishPaywall = useCallback(async () => {
+  const finishPaywall = useCallback(async (isUserAction = false) => {
     if (didFinish.current) return;
 
     didFinish.current = true;
@@ -39,6 +54,7 @@ export default function PaywallScreen() {
       router.replace("/(tabs)/(home)");
     } catch (completionError) {
       didFinish.current = false;
+      if (isUserAction) appHaptics.error(completionError);
       Burnt.toast({
         message: getErrorMessage(
           completionError,
@@ -55,18 +71,25 @@ export default function PaywallScreen() {
 
     try {
       await refresh();
+    } catch (refreshError) {
+      trackLifecycleEvent("billing_refresh_failed", { ...eventProperties, ...commerceErrorProperties(refreshError) });
     } finally {
-      await finishPaywall();
+      await finishPaywall(true);
     }
   }
 
   async function retryOffering() {
     if (isRefreshing) return;
 
+    trackLifecycleEvent("paywall_retry_started", eventProperties);
+    appHaptics.primary();
     try {
       setIsRefreshing(true);
       await refresh();
+      trackLifecycleEvent("paywall_retry_completed", eventProperties);
     } catch (refreshError) {
+      trackLifecycleEvent("paywall_retry_failed", { ...eventProperties, ...commerceErrorProperties(refreshError) });
+      appHaptics.error(refreshError);
       Burnt.toast({
         message: getErrorMessage(
           refreshError,
@@ -79,6 +102,29 @@ export default function PaywallScreen() {
       setIsRefreshing(false);
     }
   }
+
+  useEffect(() => {
+    if (isLoading) return;
+    if (!analytics.current) {
+      analytics.current = createPaywallAnalyticsSession(trackLifecycleEvent, {
+        source: "onboarding", trigger: "onboarding_complete", billing_surface: "embedded_paywall",
+        offering_id: currentOffering?.identifier, is_test_store: isUsingTestStore, is_pro_before: isPro,
+      });
+      if (isPro) {
+        analytics.current.finish("not_presented", false, { reason: "already_pro" });
+      }
+    }
+    if (isPro) return;
+    if (isSupported && isConfigured && currentOffering) {
+      analytics.current.presented("embedded_mount", { offering_id: currentOffering.identifier });
+    } else {
+      const reason = !isSupported ? "unsupported_platform" : !isConfigured ? "not_configured" : "missing_offering";
+      if (unavailableReason.current !== reason) {
+        unavailableReason.current = reason;
+        trackLifecycleEvent("paywall_unavailable", { source: "onboarding", billing_surface: "embedded_paywall", reason });
+      }
+    }
+  }, [currentOffering, isConfigured, isLoading, isPro, isSupported, isUsingTestStore]);
 
   useEffect(() => {
     if (!isLoading && isPro) {
@@ -133,7 +179,11 @@ export default function PaywallScreen() {
           <PressableScale
             accessibilityLabel={t("Continue without Joylogue Pro")}
             accessibilityRole="button"
-            onPress={() => void finishPaywall()}
+            onPress={() => {
+              analytics.current?.finish("not_presented", false, { reason: unavailableReason.current, action: "continue_without_pro" });
+              appHaptics.navigate();
+              void finishPaywall(true);
+            }}
             style={isConfigured ? styles.secondaryButton : styles.primaryButton}
           >
             <Text
@@ -155,11 +205,25 @@ export default function PaywallScreen() {
     <View style={styles.screen}>
       <StatusBar style="light" />
       <RevenueCatUI.Paywall
-        onDismiss={() => void finishPaywall()}
-        onPurchaseCompleted={() =>
-          void refreshAndFinish(t("Joylogue Pro unlocked"))
-        }
+        onDismiss={() => {
+          analytics.current?.finish("cancelled", true);
+          void finishPaywall(true);
+        }}
+        onPurchaseStarted={({ packageBeingPurchased }) => {
+          purchaseProperties.current = purchasePackageProperties(packageBeingPurchased);
+          trackLifecycleEvent("purchase_started", { ...eventProperties, ...purchaseProperties.current });
+          appHaptics.primary();
+        }}
+        onPurchaseCompleted={({ customerInfo }) => {
+          const hasPro = Boolean(customerInfo.entitlements.active[revenueCatConfig.entitlementId]);
+          trackLifecycleEvent("purchase_completed", { ...eventProperties, ...purchaseProperties.current, has_pro: hasPro });
+          analytics.current?.finish("purchased", true, { has_pro: hasPro });
+          appHaptics.purchased();
+          void refreshAndFinish(t("Joylogue Pro unlocked"));
+        }}
         onPurchaseError={({ error: purchaseError }) => {
+          trackLifecycleEvent("purchase_failed", { ...eventProperties, ...purchaseProperties.current, ...commerceErrorProperties(purchaseError) });
+          appHaptics.error();
           Burnt.toast({
             message: getErrorMessage(
               purchaseError,
@@ -169,10 +233,25 @@ export default function PaywallScreen() {
             title: t("Purchase failed"),
           });
         }}
-        onRestoreCompleted={() =>
-          void refreshAndFinish(t("Purchases restored"))
-        }
+        onPurchaseCancelled={() => {
+          trackLifecycleEvent("purchase_cancelled", { ...eventProperties, ...purchaseProperties.current });
+        }}
+        onRestoreStarted={() => {
+          trackLifecycleEvent("restore_started", eventProperties);
+          appHaptics.primary();
+        }}
+        onRestoreCompleted={({ customerInfo }) => {
+          const hasPro = Boolean(customerInfo.entitlements.active[revenueCatConfig.entitlementId]);
+          trackLifecycleEvent("restore_completed", { ...eventProperties, has_pro: hasPro });
+          analytics.current?.finish("restored", true, { has_pro: hasPro });
+          if (hasPro) {
+            appHaptics.restored();
+          }
+          void refreshAndFinish(t("Purchases restored"));
+        }}
         onRestoreError={({ error: restoreError }) => {
+          trackLifecycleEvent("restore_failed", { ...eventProperties, ...commerceErrorProperties(restoreError) });
+          appHaptics.error();
           Burnt.toast({
             message: getErrorMessage(
               restoreError,

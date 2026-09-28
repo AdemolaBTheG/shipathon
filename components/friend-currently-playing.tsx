@@ -13,6 +13,7 @@ import {
 import { useTranslation } from "react-i18next";
 
 import { GameCoverPlaceholder } from "@/components/game-cover-placeholder";
+import { appHaptics } from "@/lib/haptics";
 import { colors, theme } from "@/constants/theme";
 import { formatRating } from "@/lib/rating";
 import type { FriendPlayingGame } from "@/services/sharing";
@@ -38,6 +39,7 @@ export function FriendCurrentlyPlaying({
   return (
     <View style={styles.section}>
       <Link
+        onPress={appHaptics.navigate}
         asChild
         href={{ pathname: "/friend/[id]/playing", params: { id: friendId } }}
       >
@@ -98,6 +100,7 @@ export function FriendPlayingGameCard({
 
   return (
     <Link
+      onPress={appHaptics.navigate}
       asChild
       href={{ pathname: "/game/[id]", params: { id: String(game.igdbId) } }}
     >

@@ -1,3 +1,6 @@
+import { trackLifecycleEvent } from "@/services/lifecycle-events";
+import { useFocusedAnalyticsEvent } from "@/hooks/use-focused-analytics-event";
+import { appHaptics } from "@/lib/haptics";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useState } from "react";
 import { StyleSheet, Text, useWindowDimensions, View } from "react-native";
@@ -73,9 +76,24 @@ export default function BadgeRevealScreen() {
     (definition) => definition.id === activeBadgeId,
   );
   const badgeTier = BADGE_TIERS.find((candidate) => candidate === activeTier);
+  useFocusedAnalyticsEvent(
+    badge && badgeTier ? "badge_reveal_viewed" : "badge_reveal_unavailable",
+    `${badge?.id}:${badgeTier}`,
+    { badge_id: badge?.id, tier: badgeTier },
+  );
 
   const dismiss = async () => {
-    if (activeKey) await markBadgeUnlockSeen(activeKey);
+    if (activeKey) {
+      try {
+        await markBadgeUnlockSeen(activeKey);
+      } catch {
+        trackLifecycleEvent("badge_reveal_dismiss_failed", { badge_id: badge?.id, tier: badgeTier });
+        appHaptics.error();
+        return;
+      }
+    }
+    trackLifecycleEvent("badge_reveal_continued", { badge_id: badge?.id, tier: badgeTier, remaining_count: Math.max(0, unlockQueue.length - activeIndex - 1) });
+    appHaptics.advance();
     if (activeIndex < unlockQueue.length - 1) {
       setActiveIndex((index) => index + 1);
       return;

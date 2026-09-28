@@ -1,8 +1,11 @@
+import { trackLifecycleEvent } from "@/services/lifecycle-events";
+import { useFocusedAnalyticsEvent } from "@/hooks/use-focused-analytics-event";
+import { isPreviewFriend } from "@/constants/friend-preview";
 import { LegendList } from "@legendapp/list";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as Burnt from "burnt";
 import { Image } from "expo-image";
-import { Link, useFocusEffect, useNavigation, useRouter } from "expo-router";
+import { Link, useFocusEffect, useIsFocused, useNavigation, useRouter } from "expo-router";
 import { SymbolView } from "expo-symbols";
 import { PressableOpacity, PressableScale } from "pressto";
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
@@ -19,6 +22,18 @@ import {
 import type { SearchBarCommands } from "react-native-screens";
 
 import { colors, theme } from "@/constants/theme";
+import { appHaptics } from "@/lib/haptics";
+import { IncomingRecommendationsRail } from "@/components/incoming-recommendations-rail";
+import {
+  RECOMMENDATION_DEMO_ENABLED,
+  resetPreviewRecommendations,
+} from "@/constants/recommendation-preview";
+import { getBacklog } from "@/db/repository";
+import {
+  getIncomingGameRecommendations,
+  type IncomingGameRecommendation,
+  incomingRecommendationsQueryKey,
+} from "@/services/game-recommendations";
 import {
   createFilterAction,
   createHeaderFilterMenu,
@@ -34,11 +49,16 @@ import {
   respondToFriendRequest,
 } from "@/services/sharing";
 
+const recommendationRailViewability = { itemVisiblePercentThreshold: 50 };
+
 type RelationshipFilter = "all" | "friends" | "requests";
 
 type SharedListItem =
   | { id: string; kind: "loading" }
   | { id: string; kind: "section"; title: string }
+  | { id: string; kind: "recommendations-demo" }
+  | { id: string; kind: "recommendations-rail"; recommendations: IncomingGameRecommendation[] }
+  | { id: string; kind: "recommendations-error" }
   | {
       first: boolean;
       id: string;
@@ -115,6 +135,8 @@ function ProfileRowShell({
 export default function SharedScreen() {
   const { i18n, t } = useTranslation();
   const navigation = useNavigation();
+  const isFocused = useIsFocused();
+  const [isRecommendationRailVisible, setIsRecommendationRailVisible] = useState(false);
   const router = useRouter();
   const queryClient = useQueryClient();
   const searchBarRef = useRef<SearchBarCommands | null>(null);
@@ -129,6 +151,30 @@ export default function SharedScreen() {
     queryFn: getFriends,
     queryKey: friendsQueryKey,
   });
+  const recommendationsQuery = useQuery({
+    queryFn: getIncomingGameRecommendations,
+    queryKey: incomingRecommendationsQueryKey,
+  });
+  const backlogQuery = useQuery({
+    queryFn: getBacklog,
+    queryKey: ["recommendation-backlog"],
+  });
+  useFocusedAnalyticsEvent(
+    friendsQuery.isError ? "friends_load_failed" : friendsQuery.isSuccess ? "friends_ready" : null,
+    "shared",
+    { friend_count: friendsQuery.data?.filter((friend) => !isPreviewFriend(friend.id)).length },
+  );
+  useFocusedAnalyticsEvent(
+    requestsQuery.isError ? "friend_requests_load_failed" : requestsQuery.isSuccess ? "friend_requests_ready" : null,
+    "shared",
+    { request_count: requestsQuery.data?.length },
+  );
+  useFocusedAnalyticsEvent(
+    recommendationsQuery.isError ? "game_recommendations_load_failed" : recommendationsQuery.isSuccess ? "game_recommendations_ready" : null,
+    "shared",
+    { recommendation_count: recommendationsQuery.data?.length },
+    !RECOMMENDATION_DEMO_ENABLED,
+  );
   const responseMutation = useMutation({
     mutationFn: ({
       accept,
@@ -136,8 +182,11 @@ export default function SharedScreen() {
     }: {
       accept: boolean;
       requestId: string;
-    }) => respondToFriendRequest(requestId, accept),
+    }) => {
+      return respondToFriendRequest(requestId, accept);
+    },
     onError: (error) => {
+      appHaptics.error(error);
       console.error("Unable to respond to friend request", error);
       Burnt.toast({
         preset: "error",
@@ -145,6 +194,8 @@ export default function SharedScreen() {
       });
     },
     onSuccess: (_, variables) => {
+      if (variables.accept) appHaptics.success();
+      else appHaptics.dismissed();
       void queryClient.invalidateQueries({
         queryKey: incomingFriendRequestsQueryKey,
       });
@@ -161,6 +212,8 @@ export default function SharedScreen() {
         queryKey: incomingFriendRequestsQueryKey,
       });
       void queryClient.invalidateQueries({ queryKey: friendsQueryKey });
+      void queryClient.invalidateQueries({ queryKey: incomingRecommendationsQueryKey });
+      void queryClient.invalidateQueries({ queryKey: ["recommendation-backlog"] });
     }, [queryClient]),
   );
 
@@ -173,19 +226,28 @@ export default function SharedScreen() {
           items: [
             createFilterAction({
               label: t("Everyone"),
-              onPress: () => setRelationshipFilter("all"),
+              onPress: () => {
+                if (relationshipFilter !== "all") trackLifecycleEvent("friends_filter_changed", { filter: "all" });
+                setRelationshipFilter("all");
+              },
               selected: relationshipFilter === "all",
             }),
             createFilterAction({
               icon: { name: "person.2", type: "sfSymbol" },
               label: t("Friends"),
-              onPress: () => setRelationshipFilter("friends"),
+              onPress: () => {
+                if (relationshipFilter !== "friends") trackLifecycleEvent("friends_filter_changed", { filter: "friends" });
+                setRelationshipFilter("friends");
+              },
               selected: relationshipFilter === "friends",
             }),
             createFilterAction({
               icon: { name: "person.crop.circle.badge.plus", type: "sfSymbol" },
               label: t("Requests"),
-              onPress: () => setRelationshipFilter("requests"),
+              onPress: () => {
+                if (relationshipFilter !== "requests") trackLifecycleEvent("friends_filter_changed", { filter: "requests" });
+                setRelationshipFilter("requests");
+              },
               selected: relationshipFilter === "requests",
             }),
           ],
@@ -199,7 +261,11 @@ export default function SharedScreen() {
           tintColor: colors.primary,
           accessibilityLabel: t("Invite friends"),
           accessibilityHint: t("Opens your share ticket"),
-          onPress: () => router.push("/share"),
+          onPress: () => {
+            appHaptics.navigate();
+            trackLifecycleEvent("invite_opened", { source: "shared" });
+            router.push("/share");
+          },
         },
       ]),
       headerSearchBarOptions: {
@@ -218,6 +284,20 @@ export default function SharedScreen() {
   const normalizedQuery = query.trim().toLocaleLowerCase(i18n.language);
   const allRequests = requestsQuery.data ?? [];
   const allFriends = friendsQuery.data ?? [];
+  const recommendations = relationshipFilter === "requests" ? [] : (recommendationsQuery.data ?? []).filter((item) =>
+    !normalizedQuery || `${item.sender.displayName} ${item.game.name}`.toLocaleLowerCase(i18n.language).includes(normalizedQuery),
+  );
+
+  if (RECOMMENDATION_DEMO_ENABLED && relationshipFilter !== "requests") {
+    listItems.push({ id: "recommendations-demo", kind: "recommendations-demo" });
+  }
+  if (relationshipFilter !== "requests") {
+    // Keep the rail host mounted so the final card can finish its exit animation.
+    listItems.push({ id: "recommendations-rail", kind: "recommendations-rail", recommendations });
+  }
+  if (recommendationsQuery.isError && relationshipFilter !== "requests") {
+    listItems.push({ id: "recommendations-error", kind: "recommendations-error" });
+  }
   const requests =
     relationshipFilter === "friends"
       ? []
@@ -289,6 +369,8 @@ export default function SharedScreen() {
     (normalizedQuery || relationshipFilter !== "all") &&
     !requestsQuery.isPending &&
     !friendsQuery.isPending &&
+    !recommendationsQuery.isPending &&
+    recommendations.length === 0 &&
     requests.length === 0 &&
     friends.length === 0
   ) {
@@ -309,9 +391,57 @@ export default function SharedScreen() {
       contentContainerStyle={styles.content}
       contentInsetAdjustmentBehavior="automatic"
       data={listItems}
+      viewabilityConfig={recommendationRailViewability}
+      onViewableItemsChanged={({ viewableItems }) => {
+        setIsRecommendationRailVisible(viewableItems.some(({ item }) => item.kind === "recommendations-rail"));
+      }}
       extraData={responseMutation.variables}
       keyExtractor={(item) => item.id}
       renderItem={({ item }) => {
+        if (item.kind === "recommendations-demo") {
+          return (
+            <View style={styles.demoNotice}>
+              <View style={styles.demoCopy}>
+                <Text style={styles.demoTitle}>{t("Demo recommendations")}</Text>
+                <Text style={styles.demoHint}>
+                  {t("Demo only. Your backlog stays unchanged.")}
+                </Text>
+              </View>
+              <PressableOpacity
+                accessibilityRole="button"
+                onPress={() => {
+                  queryClient.setQueryData(
+                    incomingRecommendationsQueryKey,
+                    resetPreviewRecommendations(),
+                  );
+                  appHaptics.selection();
+                }}
+                style={styles.demoReset}
+              >
+                <Text style={styles.demoResetLabel}>{t("Reset demo")}</Text>
+              </PressableOpacity>
+            </View>
+          );
+        }
+        if (item.kind === "recommendations-rail") {
+          return (
+            <IncomingRecommendationsRail
+              isVisible={isFocused && isRecommendationRailVisible}
+              recommendations={item.recommendations}
+              trackedGameIds={(backlogQuery.data ?? []).map((game) => game.igdbId)}
+            />
+          );
+        }
+        if (item.kind === "recommendations-error") {
+          return (
+            <Pressable accessibilityRole="button" onPress={() => {
+              appHaptics.primary();
+              void recommendationsQuery.refetch();
+            }} style={styles.requestsError}>
+              <Text style={styles.requestsErrorText}>{t("Couldn't load recommendations. Tap to retry.")}</Text>
+            </Pressable>
+          );
+        }
         if (item.kind === "loading") {
           return (
             <View style={styles.requestsLoading}>
@@ -346,12 +476,13 @@ export default function SharedScreen() {
                   })}
                   accessibilityRole="button"
                   disabled={responseMutation.isPending}
-                  onPress={() =>
+                  onPress={() => {
+                    appHaptics.primary();
                     responseMutation.mutate({
                       accept: true,
                       requestId: item.request.id,
-                    })
-                  }
+                    });
+                  }}
                   style={styles.acceptButton}
                 >
                   {isResponding ? (
@@ -398,6 +529,7 @@ export default function SharedScreen() {
                 accessibilityHint={t(
                   "Opens this friend's backlog comparison",
                 )}
+                onPress={() => appHaptics.navigate()}
                 accessibilityLabel={t("View {{name}}", {
                   name: item.friend.displayName,
                 })}
@@ -431,11 +563,12 @@ export default function SharedScreen() {
                   : "Retry loading friends",
               )}
               accessibilityRole="button"
-              onPress={() =>
-                isRequestError
+              onPress={() => {
+                appHaptics.primary();
+                void (isRequestError
                   ? requestsQuery.refetch()
-                  : friendsQuery.refetch()
-              }
+                  : friendsQuery.refetch());
+              }}
               style={styles.requestsError}
             >
               <Text style={styles.requestsErrorText}>
@@ -493,7 +626,11 @@ export default function SharedScreen() {
               accessibilityHint={t("Opens your share ticket")}
               accessibilityLabel={t("Create share ticket")}
               accessibilityRole="button"
-              onPress={() => router.push("/share")}
+              onPress={() => {
+                appHaptics.navigate();
+                trackLifecycleEvent("invite_opened", { source: "shared" });
+            router.push("/share");
+              }}
               style={styles.button}
             >
               <SymbolView
@@ -527,6 +664,17 @@ const styles = StyleSheet.create({
     marginBottom: theme.spacing.sm,
     marginTop: theme.spacing.lg,
   },
+  demoNotice: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing.sm,
+    paddingVertical: theme.spacing.sm,
+  },
+  demoCopy: { flex: 1, gap: theme.spacing.xs },
+  demoTitle: { color: colors.textMuted, fontSize: theme.size.sm, fontWeight: "600" },
+  demoHint: { color: colors.textMuted, fontSize: theme.size.sm },
+  demoReset: { minHeight: 44, justifyContent: "center", paddingHorizontal: theme.spacing.sm },
+  demoResetLabel: { color: colors.success, fontSize: theme.size.sm, fontWeight: "600" },
   profileRow: {
     alignItems: "center",
     backgroundColor: colors.surface,

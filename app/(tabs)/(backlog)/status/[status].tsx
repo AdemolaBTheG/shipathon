@@ -1,22 +1,21 @@
+import { trackLifecycleEvent } from "@/services/lifecycle-events";
+import { useCollectionAnalytics } from "@/hooks/use-collection-analytics";
 import { Text } from "@/components/Themed";
+import { GameCollectionList } from "@/components/game-collection-list";
 import { statusOptions } from "@/components/status-options";
 import { colors, theme } from "@/constants/theme";
 import { withPreviewBacklog } from "@/constants/backlog-preview";
 import { getBacklog } from "@/db/repository";
 import type { BacklogStatus } from "@/db/schema";
-import { LegendList } from "@legendapp/list";
-import { Image } from "expo-image";
-import { Link, useLocalSearchParams, useNavigation } from "expo-router";
+import { useLocalSearchParams, useNavigation } from "expo-router";
 import { useIsFocused } from "expo-router/react-navigation";
 import { SymbolView } from "expo-symbols";
 import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   type NativeSyntheticEvent,
-  Pressable,
   StyleSheet,
   type TextInputChangeEventData,
-  useWindowDimensions,
   View,
 } from "react-native";
 import {
@@ -29,6 +28,7 @@ import {
   createHeaderFilterMenu,
 } from "@/lib/header-filter-menu";
 import { createHeaderRightOptions } from "@/lib/header-item-options";
+import type { CollectionView } from "@/lib/game-collection-layout";
 
 type BacklogGame = Awaited<ReturnType<typeof getBacklog>>[number];
 type RatingFilter = "all" | "rated" | "unrated";
@@ -45,19 +45,14 @@ export default function StatusGamesScreen() {
   const statusOption = statusOptions.find((option) => option.value === status);
   const navigation = useNavigation();
   const isFocused = useIsFocused();
-  const { width } = useWindowDimensions();
   const [games, setGames] = useState<BacklogGame[]>([]);
+  const [loadedStatus, setLoadedStatus] = useState<string | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [collectionView, setCollectionView] = useState<CollectionView>("grid");
   const [query, setQuery] = useState("");
   const [ratingFilter, setRatingFilter] = useState<RatingFilter>("all");
   const [sort, setSort] = useState<LibrarySort>("added");
-  const [sourceFilter, setSourceFilter] =
-    useState<BacklogSourceFilter>("all");
-  const horizontalPadding = 16;
-  const columnGap = 10;
-  const coverWidth = Math.floor(
-    (width - horizontalPadding * 2 - columnGap * 2) / 3,
-  );
-  const coverHeight = Math.round(coverWidth * (4 / 3));
+  const [sourceFilter, setSourceFilter] = useState<BacklogSourceFilter>("all");
   const normalizedQuery = query.trim().toLocaleLowerCase(i18n.language);
   const filteredGames = useMemo(() => {
     const filtered = games.filter((game) => {
@@ -87,6 +82,14 @@ export default function StatusGamesScreen() {
     });
   }, [games, i18n.language, normalizedQuery, ratingFilter, sort, sourceFilter]);
 
+  useCollectionAnalytics({
+    source: "library", collection: status, query,
+    filter: `${ratingFilter}:${sourceFilter}`, sort,
+    resultCount: filteredGames.length, totalCount: games.length,
+    ready: loadedStatus === status, failed: loadFailed,
+    isPreview: games.some((game) => game.backlog.id.startsWith("preview-backlog-")),
+  });
+
   useLayoutEffect(() => {
     const label = statusOption ? t(statusOption.label) : t("Library");
 
@@ -101,6 +104,33 @@ export default function StatusGamesScreen() {
           setQuery(event.nativeEvent.text),
       },
       ...createHeaderRightOptions(() => [
+        {
+          type: "menu",
+          label: t("Collection view"),
+          accessibilityLabel: t("Collection view"),
+          icon: {
+            type: "sfSymbol",
+            name:
+              collectionView === "shelf" ? "books.vertical" : "square.grid.2x2",
+          },
+          menu: {
+            title: t("Collection view"),
+            items: [
+              createFilterAction({
+                label: t("Grid"),
+                icon: { type: "sfSymbol", name: "square.grid.2x2" },
+                selected: collectionView === "grid",
+                onPress: () => { if (collectionView !== "grid") trackLifecycleEvent("library_view_changed", { collection: status, filter: "collectionView", value: "grid" }); setCollectionView("grid"); },
+              }),
+              createFilterAction({
+                label: t("Shelf"),
+                icon: { type: "sfSymbol", name: "books.vertical" },
+                selected: collectionView === "shelf",
+                onPress: () => { if (collectionView !== "shelf") trackLifecycleEvent("library_view_changed", { collection: status, filter: "collectionView", value: "shelf" }); setCollectionView("shelf"); },
+              }),
+            ],
+          },
+        },
         createHeaderFilterMenu({
           active:
             ratingFilter !== "all" ||
@@ -113,17 +143,17 @@ export default function StatusGamesScreen() {
               items: [
                 createFilterAction({
                   label: t("All games"),
-                  onPress: () => setRatingFilter("all"),
+                  onPress: () => { if (ratingFilter !== "all") trackLifecycleEvent("library_filter_changed", { collection: status, filter: "ratingFilter", value: "all" }); setRatingFilter("all"); },
                   selected: ratingFilter === "all",
                 }),
                 createFilterAction({
                   label: t("Rated"),
-                  onPress: () => setRatingFilter("rated"),
+                  onPress: () => { if (ratingFilter !== "rated") trackLifecycleEvent("library_filter_changed", { collection: status, filter: "ratingFilter", value: "rated" }); setRatingFilter("rated"); },
                   selected: ratingFilter === "rated",
                 }),
                 createFilterAction({
                   label: t("Not rated"),
-                  onPress: () => setRatingFilter("unrated"),
+                  onPress: () => { if (ratingFilter !== "unrated") trackLifecycleEvent("library_filter_changed", { collection: status, filter: "ratingFilter", value: "unrated" }); setRatingFilter("unrated"); },
                   selected: ratingFilter === "unrated",
                 }),
               ],
@@ -132,17 +162,19 @@ export default function StatusGamesScreen() {
               icon: { name: "link", type: "sfSymbol" },
               label: t("Source"),
               items: [
-                ...([
-                  ["all", t("All sources")],
-                  ["tiktok", "TikTok"],
-                  ["youtube", "YouTube"],
-                  ["instagram", "Instagram"],
-                  ["other-link", t("Other links")],
-                  ["manual", t("Added manually")],
-                ] as const).map(([value, label]) =>
+                ...(
+                  [
+                    ["all", t("All sources")],
+                    ["tiktok", "TikTok"],
+                    ["youtube", "YouTube"],
+                    ["instagram", "Instagram"],
+                    ["other-link", t("Other links")],
+                    ["manual", t("Added manually")],
+                  ] as const
+                ).map(([value, label]) =>
                   createFilterAction({
                     label,
-                    onPress: () => setSourceFilter(value),
+                    onPress: () => { if (sourceFilter !== value) trackLifecycleEvent("library_filter_changed", { collection: status, filter: "sourceFilter", value: value }); setSourceFilter(value); },
                     selected: sourceFilter === value,
                   }),
                 ),
@@ -154,17 +186,17 @@ export default function StatusGamesScreen() {
               items: [
                 createFilterAction({
                   label: t("Recently added"),
-                  onPress: () => setSort("added"),
+                  onPress: () => { if (sort !== "added") trackLifecycleEvent("library_filter_changed", { collection: status, filter: "sort", value: "added" }); setSort("added"); },
                   selected: sort === "added",
                 }),
                 createFilterAction({
                   label: t("Highest rated"),
-                  onPress: () => setSort("rating"),
+                  onPress: () => { if (sort !== "rating") trackLifecycleEvent("library_filter_changed", { collection: status, filter: "sort", value: "rating" }); setSort("rating"); },
                   selected: sort === "rating",
                 }),
                 createFilterAction({
                   label: t("Title"),
-                  onPress: () => setSort("title"),
+                  onPress: () => { if (sort !== "title") trackLifecycleEvent("library_filter_changed", { collection: status, filter: "sort", value: "title" }); setSort("title"); },
                   selected: sort === "title",
                 }),
               ],
@@ -176,11 +208,13 @@ export default function StatusGamesScreen() {
       ]),
     });
   }, [
+    collectionView,
     navigation,
     ratingFilter,
     sort,
     sourceFilter,
     statusOption,
+    status,
     t,
   ]);
 
@@ -191,11 +225,17 @@ export default function StatusGamesScreen() {
 
     void getBacklog().then((items) => {
       if (!active) return;
+      setLoadFailed(false);
+      setLoadedStatus(status);
       setGames(
         withPreviewBacklog(items).filter(
           (game) => game.backlog.status === status,
         ),
       );
+    }).catch(() => {
+      if (!active) return;
+      setLoadFailed(true);
+      setLoadedStatus(status);
     });
 
     return () => {
@@ -204,14 +244,15 @@ export default function StatusGamesScreen() {
   }, [isFocused, status]);
 
   return (
-    <LegendList
-      columnWrapperStyle={{ gap: columnGap }}
-      contentContainerStyle={styles.content}
-      contentInsetAdjustmentBehavior="automatic"
-      data={filteredGames}
-      extraData={coverWidth}
-      keyExtractor={(game) => String(game.igdbId)}
-      ListEmptyComponent={
+    <GameCollectionList
+      games={filteredGames}
+      view={collectionView}
+      onGameSelected={(game) => trackLifecycleEvent("library_game_selected", {
+        game_id: game.igdbId, collection: status, view: collectionView,
+        query_length: query.trim().length, result_position: filteredGames.findIndex((item) => item.igdbId === game.igdbId) + 1,
+        is_preview: games.some((item) => item.backlog.id.startsWith("preview-backlog-")),
+      })}
+      emptyState={
         <View style={styles.emptyState}>
           {normalizedQuery ? (
             <>
@@ -245,99 +286,11 @@ export default function StatusGamesScreen() {
           )}
         </View>
       }
-      numColumns={3}
-      renderItem={({ item }) => (
-        <GameGridItem
-          coverHeight={coverHeight}
-          coverWidth={coverWidth}
-          game={item}
-        />
-      )}
-      style={styles.container}
     />
   );
 }
 
-function GameGridItem({
-  coverHeight,
-  coverWidth,
-  game,
-}: {
-  coverHeight: number;
-  coverWidth: number;
-  game: BacklogGame;
-}) {
-  const coverStyle = StyleSheet.flatten([
-    styles.cover,
-    { height: coverHeight, width: coverWidth },
-  ]);
-
-  return (
-    <Link
-      href={{ pathname: "/game/[id]", params: { id: String(game.igdbId) } }}
-      asChild
-    >
-      <Link.Trigger>
-        <Pressable
-          accessibilityLabel={game.name}
-          accessibilityRole="button"
-          style={({ pressed }) => [
-            styles.gameItem,
-            { width: coverWidth },
-            pressed && styles.gameItemPressed,
-          ]}
-        >
-          <Link.AppleZoom>
-            {game.coverUrl ? (
-              <Image
-                contentFit="cover"
-                source={game.coverUrl}
-                style={coverStyle}
-                transition={180}
-              />
-            ) : (
-              <View style={[coverStyle, styles.coverPlaceholder]} />
-            )}
-          </Link.AppleZoom>
-        </Pressable>
-      </Link.Trigger>
-    </Link>
-  );
-}
-
 const styles = StyleSheet.create({
-  container: {
-    backgroundColor: colors.background,
-  },
-  content: {
-    paddingBottom: 32,
-    paddingHorizontal: 16,
-    paddingTop: 16,
-  },
-  gameItem: {
-    gap: 7,
-    paddingBottom: 16,
-  },
-  gameItemPressed: {
-    opacity: 0.72,
-    transform: [{ scale: 0.98 }],
-  },
-  cover: {
-    backgroundColor: colors.surface,
-    borderCurve: "continuous",
-    borderRadius: 16,
-  },
-  coverPlaceholder: {
-    borderColor: "rgba(255, 255, 255, 0.24)",
-    borderStyle: "dashed",
-    borderWidth: 1.5,
-  },
-  gameTitle: {
-    marginTop: 8,
-    color: colors.text,
-    fontSize: theme.size.md,
-    fontWeight: "600",
-  },
   emptyState: {
     alignItems: "center",
     gap: 8,

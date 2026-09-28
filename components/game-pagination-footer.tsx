@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 
 import { Text } from "@/components/Themed";
 import { colors, theme } from "@/constants/theme";
+import { appHaptics } from "@/lib/haptics";
 
 type GamePaginationFooterProps = {
   hasError: boolean;
@@ -26,7 +27,10 @@ export function GamePaginationFooter({
           accessibilityHint={t("Retries loading the next page of games")}
           accessibilityRole="button"
           hitSlop={12}
-          onPress={onRetry}
+          onPress={() => {
+            appHaptics.primary();
+            onRetry();
+          }}
           style={({ pressed }) => [styles.retry, pressed && styles.pressed]}
         >
           <SymbolView

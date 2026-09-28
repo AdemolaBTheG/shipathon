@@ -77,13 +77,14 @@ async function fetchWithRetry(
   url: string,
   init: RequestInit,
   serviceName: string,
+  signal?: AbortSignal,
 ) {
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
 
     try {
-      const response = await fetch(url, { ...init, signal: controller.signal });
+      const response = await fetch(url, { ...init, signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal });
       if (
         attempt < MAX_ATTEMPTS - 1 &&
         RETRYABLE_STATUSES.has(response.status)
@@ -99,6 +100,7 @@ async function fetchWithRetry(
 
       return response;
     } catch {
+      if (signal?.aborted) throw new IgdbRequestError(`${serviceName} request timed out`, 504);
       if (attempt < MAX_ATTEMPTS - 1) {
         await sleep(300 * 2 ** attempt);
         continue;
@@ -118,7 +120,7 @@ async function fetchWithRetry(
   throw new IgdbRequestError(`${serviceName} request failed`, 502);
 }
 
-async function getTwitchAccessToken() {
+async function getTwitchAccessToken(signal?: AbortSignal) {
   const now = Date.now();
   if (cachedToken && cachedToken.expiresAt > now) return cachedToken.value;
 
@@ -130,7 +132,7 @@ async function getTwitchAccessToken() {
       client_secret: requiredEnv("TWITCH_CLIENT_SECRET"),
       grant_type: "client_credentials",
     }),
-  }, "Twitch");
+  }, "Twitch", signal);
 
   if (!response.ok) {
     throw new IgdbRequestError("Twitch token request failed", response.status);
@@ -146,8 +148,8 @@ async function getTwitchAccessToken() {
   return token.access_token;
 }
 
-async function requestIgdb<T>(endpoint: string, query: string) {
-  const accessToken = await getTwitchAccessToken();
+async function requestIgdb<T>(endpoint: string, query: string, signal?: AbortSignal) {
+  const accessToken = await getTwitchAccessToken(signal);
   const response = await fetchWithRetry(`${IGDB_API_URL}/${endpoint}`, {
     method: "POST",
     headers: {
@@ -156,7 +158,7 @@ async function requestIgdb<T>(endpoint: string, query: string) {
       Authorization: `Bearer ${accessToken}`,
     },
     body: query,
-  }, "IGDB");
+  }, "IGDB", signal);
 
   if (!response.ok) {
     throw new IgdbRequestError("IGDB request failed", response.status);
@@ -167,6 +169,12 @@ async function requestIgdb<T>(endpoint: string, query: string) {
 
 function requestGames(query: string) {
   return requestIgdb<IgdbGame>("games", query);
+}
+
+export async function getIgdbFactGame(gameId: number, signal: AbortSignal) {
+  if (!Number.isSafeInteger(gameId) || gameId < 1) throw new Error("Invalid game ID");
+  const [game] = await requestIgdb<IgdbGame>("games", `fields name,websites.url; where id = ${gameId}; limit 1;`, signal);
+  return game ? { name: game.name, websites: normalizeWebsites(game.websites) } : null;
 }
 
 function escapeSearchTerm(value: string) {

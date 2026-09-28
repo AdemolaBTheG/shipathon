@@ -1,3 +1,4 @@
+import { trackLifecycleEvent } from "@/services/lifecycle-events";
 import { Text } from "@/components/Themed";
 import { colors, theme } from "@/constants/theme";
 import { withPreviewBacklog } from "@/constants/backlog-preview";
@@ -77,7 +78,16 @@ export default function BacklogScreen() {
     let active = true;
 
     void getBacklog().then((items) => {
-      if (active) setGames(withPreviewBacklog(items));
+      if (!active) return;
+      setGames(withPreviewBacklog(items));
+      trackLifecycleEvent("library_viewed", {
+        game_count: items.length,
+        playing_count: items.filter((game) => game.backlog.status === "playing").length,
+        completed_count: items.filter((game) => game.backlog.status === "completed").length,
+        is_preview: __DEV__ && items.length === 0,
+      });
+    }).catch(() => {
+      if (active) trackLifecycleEvent("library_load_failed");
     });
 
     return () => {
@@ -138,6 +148,7 @@ function PlayingNowSection({
   return (
     <View style={styles.listHeader}>
       <Link
+        onPress={() => trackLifecycleEvent("library_collection_opened", { collection: "playing" })}
         href={{ pathname: "/status/[status]", params: { status: "playing" } }}
         asChild
       >
@@ -268,7 +279,8 @@ function PlayingGameCard({
       <View style={styles.tint} />
 
       <Link
-        href={{ pathname: "/game/[id]", params: { id: String(game.igdbId) } }}
+        onPress={() => trackLifecycleEvent("library_game_selected", { game_id: game.igdbId, collection: "playing", source: "library_home", result_position: index + 1, is_preview: game.backlog.id.startsWith("preview-backlog-") })}
+        href={{ pathname: "/game/[id]", params: { id: String(game.igdbId), source: "library" } }}
         asChild
       >
         <Pressable
@@ -314,7 +326,7 @@ function PlayingGameCard({
       </Link>
 
       <Link
-        href={{ pathname: "/progress", params: { id: game.igdbId } }}
+        href={{ pathname: "/progress", params: { id: game.igdbId, source: "library" } }}
         asChild
       >
         <Pressable
@@ -355,6 +367,7 @@ function StatusCardView({
 
   return (
     <Link
+      onPress={() => trackLifecycleEvent("library_collection_opened", { collection: card.status })}
       href={{
         pathname: "/status/[status]",
         params: { status: card.status },

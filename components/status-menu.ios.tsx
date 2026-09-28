@@ -49,7 +49,8 @@ export function StatusMenu({ onChange, status }: StatusMenuProps) {
             key={option.value}
             label={t(option.label)}
             onPress={() => {
-              appHaptics.confirm();
+              if (option.value === status) return;
+              appHaptics.selection();
               onChange(option.value);
             }}
             systemImage={

@@ -1,10 +1,11 @@
+import { trackLifecycleEvent } from "@/services/lifecycle-events";
 import * as Burnt from "burnt";
 import { Image } from "expo-image";
 import { LinearGradient } from "expo-linear-gradient";
 import { router } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { PressableScale } from "pressto";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   ActivityIndicator,
@@ -13,7 +14,6 @@ import {
   Text,
   View,
 } from "react-native";
-import { Presets } from "react-native-pulsar";
 import Animated, {
   Easing,
   FadeIn,
@@ -26,6 +26,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { OnboardingProgress } from "@/components/onboarding-progress";
 import { colors, theme } from "@/constants/theme";
+import { appHaptics } from "@/lib/haptics";
 import { useOnboarding } from "@/providers/onboarding-provider";
 import { useOneSignal } from "@/providers/one-signal-provider";
 
@@ -113,6 +114,7 @@ export function OnboardingNotificationsScreen() {
   const insets = useSafeAreaInsets();
   const reduceMotion = useReducedMotion();
   const [isRequesting, setIsRequesting] = useState(false);
+  const finishing = useRef(false);
   const [animatedNotificationCount, setAnimatedNotificationCount] = useState(0);
   const { saveNotificationPreference } = useOnboarding();
   const oneSignal = useOneSignal();
@@ -135,41 +137,61 @@ export function OnboardingNotificationsScreen() {
 
   async function finishOnboarding(
     preference: "denied" | "enabled" | "skipped",
+    feedback = true,
   ) {
     await saveNotificationPreference(preference);
-    if (preference === "enabled") {
-      Presets.System.notificationSuccess();
-    } else {
-      Presets.snap();
+    if (preference === "skipped") trackLifecycleEvent("onboarding_step_skipped", { step: "notifications" });
+    if (feedback) {
+      if (preference === "enabled") appHaptics.success();
+      else appHaptics.advance();
     }
     router.replace("/paywall");
   }
 
-  async function enableNotifications() {
-    if (isRequesting) return;
-
+  async function continueFromNotifications(requestPermission: boolean) {
+    if (finishing.current) return;
+    finishing.current = true;
     setIsRequesting(true);
+    let preference: "denied" | "enabled" | "skipped" = "skipped";
+    let didReportError = false;
 
     try {
-      const granted = await oneSignal.requestPermission();
+      if (requestPermission) {
+        try {
+          const granted = await oneSignal.requestPermission("onboarding");
+          preference = granted ? "enabled" : "denied";
 
-      if (!granted) {
-        Burnt.toast({
-          preset: "none",
-          title: t("Notifications are off"),
-          message: t("You can enable them later in Settings."),
-        });
+          if (!granted) {
+            Burnt.toast({
+              preset: "none",
+              title: t("Notifications are off"),
+              message: t("You can enable them later in Settings."),
+            });
+          }
+        } catch (error) {
+          console.error("Unable to enable onboarding notifications", error);
+          preference = "denied";
+          didReportError = true;
+          appHaptics.error(error);
+          Burnt.toast({
+            preset: "error",
+            title: t("Unable to enable notifications"),
+            message: t("You can try again later in Settings."),
+          });
+        }
       }
-      await finishOnboarding(granted ? "enabled" : "denied");
+
+      await finishOnboarding(preference, !didReportError);
     } catch (error) {
-      console.error("Unable to enable onboarding notifications", error);
-      Presets.System.notificationError();
+      console.error("Unable to save onboarding notification preference", error);
+      if (!didReportError) appHaptics.error(error);
       Burnt.toast({
         preset: "error",
-        title: t("Unable to enable notifications"),
-        message: t("You can try again later in Settings."),
+        title: t("Please try again in a moment."),
       });
-      await finishOnboarding("denied");
+    } finally {
+      finishing.current = false;
+      setIsRequesting(false);
     }
   }
 
@@ -237,7 +259,7 @@ export function OnboardingNotificationsScreen() {
           accessibilityLabel={t("Turn on notifications")}
           accessibilityRole="button"
           disabled={isRequesting}
-          onPress={() => void enableNotifications()}
+          onPress={() => void continueFromNotifications(true)}
           style={styles.primaryButton}
         >
           {isRequesting ? (
@@ -253,7 +275,7 @@ export function OnboardingNotificationsScreen() {
           accessibilityLabel={t("Not now")}
           accessibilityRole="button"
           disabled={isRequesting}
-          onPress={() => void finishOnboarding("skipped")}
+          onPress={() => void continueFromNotifications(false)}
           style={styles.secondaryButton}
         >
           <Text style={styles.secondaryButtonText}>{t("Not now")}</Text>

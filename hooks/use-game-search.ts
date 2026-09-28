@@ -89,6 +89,8 @@ export function useGameSearch(query: string, genreId: number | null = null) {
     isCurrentQuery && searchQuery.error ? t("Unable to load games") : null;
 
   return {
+    isCurrentQuery,
+    isFetching: searchQuery.isFetching,
     canSearch,
     error,
     fetchNextPage: searchQuery.fetchNextPage,

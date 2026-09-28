@@ -3,6 +3,7 @@ import { NativeTabs } from "expo-router/unstable-native-tabs";
 import { useTranslation } from "react-i18next";
 
 import { colors } from "@/constants/theme";
+import { getIncomingGameRecommendations, incomingRecommendationsQueryKey } from "@/services/game-recommendations";
 import {
   getIncomingFriendRequests,
   incomingFriendRequestsQueryKey,
@@ -16,7 +17,13 @@ export default function TabLayout() {
     refetchInterval: 30_000,
     refetchIntervalInBackground: false,
   });
-  const requestCount = requestsQuery.data?.length ?? 0;
+  const recommendationsQuery = useQuery({
+    queryFn: getIncomingGameRecommendations,
+    queryKey: incomingRecommendationsQueryKey,
+    refetchInterval: 30_000,
+    refetchIntervalInBackground: false,
+  });
+  const requestCount = (requestsQuery.data?.length ?? 0) + (recommendationsQuery.data?.length ?? 0);
   const requestBadge = requestCount > 99 ? "99+" : String(requestCount);
 
   return (

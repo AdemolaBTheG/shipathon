@@ -1,3 +1,4 @@
+import { trackLifecycleEvent } from "@/services/lifecycle-events";
 import { LegendList } from "@legendapp/list";
 import { useQuery } from "@tanstack/react-query";
 import * as Burnt from "burnt";
@@ -9,9 +10,10 @@ import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
 
 import { FriendCommonGameRow } from "@/components/friend-games-in-common";
 import { ProBlurGate } from "@/components/pro-blur-gate";
-import { previewCommonGames } from "@/constants/friend-preview";
+import { isPreviewFriend, previewCommonGames } from "@/constants/friend-preview";
 import { colors, theme } from "@/constants/theme";
 import { useRevenueCat } from "@/hooks/use-revenuecat";
+import { appHaptics } from "@/lib/haptics";
 import {
   friendsQueryKey,
   getFriend,
@@ -77,6 +79,7 @@ export default function FriendCommonGamesScreen() {
   const unlockComparison = useCallback(async () => {
     if (isPro || isUnlocking) return;
     if (!isConfigured || isRevenueCatLoading) {
+      appHaptics.warning();
       Burnt.toast({
         preset: "error",
         title: t("Joylogue Pro is still loading"),
@@ -86,7 +89,7 @@ export default function FriendCommonGamesScreen() {
 
     try {
       setIsUnlocking(true);
-      await presentPaywallIfNeeded();
+      await presentPaywallIfNeeded({ source: "friend_comparison", trigger: "comparison" });
     } catch (error) {
       Burnt.toast({
         preset: "error",
@@ -114,25 +117,37 @@ export default function FriendCommonGamesScreen() {
           items: [
             createFilterAction({
               label: t("All shared games"),
-              onPress: () => setFilter("all"),
+              onPress: () => {
+                if (filter !== "all" && friendId && !isPreviewFriend(friendId) && gamesQuery.data?.length) trackLifecycleEvent("friend_comparison_filter_changed", { filter: "all" });
+                setFilter("all");
+              },
               selected: filter === "all",
             }),
             createFilterAction({
               icon: { name: "checkmark.circle", type: "sfSymbol" },
               label: t("Completed by both"),
-              onPress: () => setFilter("both-completed"),
+              onPress: () => {
+                if (filter !== "both-completed" && friendId && !isPreviewFriend(friendId) && gamesQuery.data?.length) trackLifecycleEvent("friend_comparison_filter_changed", { filter: "both-completed" });
+                setFilter("both-completed");
+              },
               selected: filter === "both-completed",
             }),
             createFilterAction({
               icon: { name: "star", type: "sfSymbol" },
               label: t("Rated by both"),
-              onPress: () => setFilter("both-rated"),
+              onPress: () => {
+                if (filter !== "both-rated" && friendId && !isPreviewFriend(friendId) && gamesQuery.data?.length) trackLifecycleEvent("friend_comparison_filter_changed", { filter: "both-rated" });
+                setFilter("both-rated");
+              },
               selected: filter === "both-rated",
             }),
             createFilterAction({
               icon: { name: "arrow.left.arrow.right", type: "sfSymbol" },
               label: t("Different statuses"),
-              onPress: () => setFilter("different"),
+              onPress: () => {
+                if (filter !== "different" && friendId && !isPreviewFriend(friendId) && gamesQuery.data?.length) trackLifecycleEvent("friend_comparison_filter_changed", { filter: "different" });
+                setFilter("different");
+              },
               selected: filter === "different",
             }),
           ],
@@ -142,7 +157,7 @@ export default function FriendCommonGamesScreen() {
           : [],
       ),
     });
-  }, [filter, isPro, navigation, t]);
+  }, [filter, friendId, gamesQuery.data?.length, isPro, navigation, t]);
 
   if (!isPro && visibleGames.length > 0) {
     const lockedPreview = visibleGames.slice(0, 3);

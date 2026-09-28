@@ -14,7 +14,7 @@ import { useTranslation } from "react-i18next";
 import type { LayoutChangeEvent } from "react-native";
 import { StyleSheet, View } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
-import { Presets } from "react-native-pulsar";
+import { Presets } from "@/lib/pulsar";
 import Animated, {
   cancelAnimation,
   Easing,

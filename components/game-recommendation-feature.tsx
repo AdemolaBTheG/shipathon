@@ -1,3 +1,5 @@
+import { useEffect, useRef } from "react";
+import { trackLifecycleEvent } from "@/services/lifecycle-events";
 import MaskedView from "@expo/ui/community/masked-view";
 import { useQuery } from "@tanstack/react-query";
 import { GlassView, isGlassEffectAPIAvailable } from "expo-glass-effect";
@@ -15,6 +17,7 @@ import {
 
 import { Text } from "@/components/Themed";
 import { GameCoverPlaceholder } from "@/components/game-cover-placeholder";
+import { appHaptics } from "@/lib/haptics";
 import { colors, theme } from "@/constants/theme";
 import { getGameRecommendations, type GameRecommendation } from "@/lib/igdb";
 import { getIgdbImageUrl } from "@/lib/igdb-image";
@@ -34,6 +37,7 @@ type GameRecommendationFeatureProps = {
   onAdd: (game: GameRecommendation) => void;
   savingGameId: number | null;
   seed: RecommendationSeed | null;
+  isVisible: boolean;
 };
 
 export function GameRecommendationFeature({
@@ -41,6 +45,7 @@ export function GameRecommendationFeature({
   onAdd,
   savingGameId,
   seed,
+  isVisible,
 }: GameRecommendationFeatureProps) {
   const { state } = useOnboarding();
   const { width } = useWindowDimensions();
@@ -62,6 +67,24 @@ export function GameRecommendationFeature({
     state.selectedPlatformIds,
   ).find((candidate) => !excludedGameIds.has(candidate.id));
   const isPending = recommendations.isPending;
+  const seen = useRef(new Set<string>());
+  const resolved = useRef(new Set<string>());
+  useEffect(() => {
+    if (!seed || isPending || recommendations.isFetching) return;
+    const key = `${seed.id}:${recommendations.isError}`;
+    if (resolved.current.has(key)) return;
+    resolved.current.add(key);
+    trackLifecycleEvent(recommendations.isError ? "home_recommendations_failed" : recommendations.data?.length ? "home_recommendations_loaded" : "home_recommendations_empty", {
+      seed_game_id: seed.id, result_count: recommendations.data?.length ?? 0,
+    });
+  }, [isPending, recommendations.data?.length, recommendations.isError, recommendations.isFetching, seed]);
+  useEffect(() => {
+    if (!isVisible || !game || !seed) return;
+    const key = `${seed.id}:${game.id}`;
+    if (seen.current.has(key)) return;
+    seen.current.add(key);
+    trackLifecycleEvent("home_recommendation_viewed", { game_id: game.id, seed_game_id: seed.id });
+  }, [game, isVisible, seed]);
 
   if (!seed) return null;
   if (!isPending && !game) return null;
@@ -139,8 +162,9 @@ function RecommendationCard({
   return (
     <View style={styles.cardShell}>
       <Link
+        onPress={() => { appHaptics.navigate(); trackLifecycleEvent("home_recommendation_selected", { game_id: game.id }); }}
         asChild
-        href={{ pathname: "/game/[id]", params: { id: String(game.id) } }}
+        href={{ pathname: "/game/[id]", params: { id: String(game.id), source: "home_recommendation" } }}
       >
         <Link.Trigger>
           <Pressable accessibilityLabel={t("Open {{name}}", { name: game.name })}>

@@ -46,7 +46,8 @@ export function createFilterAction({
     icon,
     label,
     onPress: () => {
-      appHaptics.menuSelect();
+      if (disabled) return;
+      if (!selected) appHaptics.menuSelect();
       onPress();
     },
     state: selected ? "on" : "off",

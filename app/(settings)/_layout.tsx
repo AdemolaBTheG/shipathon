@@ -4,6 +4,7 @@ import { Platform } from "react-native";
 import { useTranslation } from "react-i18next";
 
 import { colors } from "@/constants/theme";
+import { appHaptics } from "@/lib/haptics";
 import { createHeaderLeftOptions } from "@/lib/header-item-options";
 import { createNativeBackItems } from "@/lib/native-header-items";
 
@@ -41,7 +42,10 @@ export default function SettingsLayout() {
                 name: "chevron.backward",
               },
               accessibilityLabel: t("Close settings"),
-              onPress: () => router.back(),
+              onPress: () => {
+                appHaptics.back();
+                router.back();
+              },
             },
           ]),
         }}

@@ -1,3 +1,6 @@
+import { useHapticReducedMotion } from "@/hooks/use-haptic-reduced-motion";
+import { appHaptics } from "@/lib/haptics";
+import { scheduleOnRN } from "react-native-worklets";
 import { useState } from "react";
 import {
   type AccessibilityActionEvent,
@@ -5,8 +8,8 @@ import {
   View,
 } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
-import { useRealtimeComposer } from "react-native-pulsar";
-import { runOnJS, useSharedValue } from "react-native-reanimated";
+import { useRealtimeComposer } from "@/lib/pulsar";
+import { useSharedValue } from "react-native-reanimated";
 import { useTranslation } from "react-i18next";
 
 import { RatingLabel } from "@/components/rating-label";
@@ -38,6 +41,7 @@ export function RatingScrubber({
   const gestureRating = useSharedValue(0);
   const didCommitGesture = useSharedValue(false);
   const realtimeHaptics = useRealtimeComposer();
+  const hapticReducedMotion = useHapticReducedMotion();
 
   function updatePreview(nextRating: number) {
     setPreviewRating((current) =>
@@ -74,12 +78,12 @@ export function RatingScrubber({
       const progress = Math.max(0, Math.min(1, event.x / starsWidth));
       const nextRating = getRatingFromPosition(event.x);
       gestureRating.value = nextRating;
-      realtimeHaptics.set(0.07, 0.38 + progress * 0.24, true);
+      if (!hapticReducedMotion.get()) realtimeHaptics.set(0.07, 0.38 + progress * 0.24, true);
       realtimeHaptics.playDiscrete(
         0.16 + nextRating * 0.015,
         0.42 + nextRating * 0.08,
       );
-      runOnJS(updatePreview)(nextRating);
+      scheduleOnRN(updatePreview, nextRating);
     })
     .onUpdate((event) => {
       if (!starsWidth) return;
@@ -87,7 +91,7 @@ export function RatingScrubber({
       const progress = Math.max(0, Math.min(1, event.x / starsWidth));
       const nextRating = getRatingFromPosition(event.x);
       const speed = Math.min(Math.abs(event.velocityX) / 1600, 1);
-      realtimeHaptics.set(0.06 + speed * 0.08, 0.38 + progress * 0.24, true);
+      if (!hapticReducedMotion.get()) realtimeHaptics.set(0.06 + speed * 0.08, 0.38 + progress * 0.24, true);
       if (gestureRating.value === nextRating) return;
 
       gestureRating.value = nextRating;
@@ -95,24 +99,24 @@ export function RatingScrubber({
         0.16 + nextRating * 0.015,
         0.42 + nextRating * 0.08,
       );
-      runOnJS(updatePreview)(nextRating);
+      scheduleOnRN(updatePreview, nextRating);
     })
     .onEnd(() => {
       realtimeHaptics.stop();
       if (!gestureRating.value) return;
 
       didCommitGesture.value = true;
-      runOnJS(commitRating)(gestureRating.value);
+      scheduleOnRN(commitRating, gestureRating.get());
     })
     .onFinalize(() => {
       realtimeHaptics.stop();
-      if (!didCommitGesture.value) runOnJS(resetPreview)();
+      if (!didCommitGesture.value) scheduleOnRN(resetPreview);
     });
 
   const displayRating = previewRating ?? value;
 
   function handleAccessibilityAction(event: AccessibilityActionEvent) {
-    if (disabled) return;
+    if (disabled || !["increment", "decrement"].includes(event.nativeEvent.actionName)) return;
 
     const currentRating = displayRating ?? 0;
     const nextRating =
@@ -120,6 +124,8 @@ export function RatingScrubber({
         ? Math.min(MAX_RATING, currentRating + RATING_STEP)
         : Math.max(MIN_RATING, currentRating - RATING_STEP);
 
+    if (currentRating === nextRating) return;
+    appHaptics.selection();
     commitRating(nextRating);
   }
 

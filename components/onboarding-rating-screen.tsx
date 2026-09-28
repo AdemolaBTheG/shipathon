@@ -1,3 +1,5 @@
+import { trackLifecycleEvent } from "@/services/lifecycle-events";
+import { BacklogSaveCancelledError } from "@/lib/backlog-save-limit";
 import { useQuery } from "@tanstack/react-query";
 import * as Burnt from "burnt";
 import { Image } from "expo-image";
@@ -13,13 +15,13 @@ import {
   useWindowDimensions,
   View,
 } from "react-native";
-import { Presets } from "react-native-pulsar";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { GameCoverPlaceholder } from "@/components/game-cover-placeholder";
 import { OnboardingProgress } from "@/components/onboarding-progress";
 import { RatingScrubber } from "@/components/rating-scrubber";
 import { colors, theme } from "@/constants/theme";
+import { appHaptics } from "@/lib/haptics";
 import { saveGameToBacklog } from "@/db/repository";
 import { getGame, type GameSearchResult } from "@/lib/igdb";
 import { getIgdbImageUrl } from "@/lib/igdb-image";
@@ -98,17 +100,30 @@ export function OnboardingRatingScreen() {
     if (!game || isSaving) return;
 
     setIsSaving(true);
+    let gameSaved = false;
     try {
       await saveGameToBacklog(game, {
+        analyticsSource: "onboarding",
         rating,
         status: rating === null ? "want-to-play" : "completed",
       });
+      gameSaved = true;
+      trackLifecycleEvent(rating === null ? "onboarding_rating_skipped" : "onboarding_rating_saved", {
+        game_id: game.id,
+        rating,
+      });
       await setStep("notifications");
-      Presets.snap();
+      if (rating === null) appHaptics.saved();
+      else appHaptics.completed();
       router.replace("/(onboarding)/notifications");
     } catch (error) {
+      if (error instanceof BacklogSaveCancelledError) {
+        setIsSaving(false);
+        return;
+      }
+      if (!gameSaved) trackLifecycleEvent("onboarding_step_failed", { step: "rating", action: "save_game" });
       console.error("Unable to add onboarding game", error);
-      Presets.System.notificationError();
+      appHaptics.error(error);
       Burnt.toast({
         preset: "error",
         title: t("Unable to add game"),

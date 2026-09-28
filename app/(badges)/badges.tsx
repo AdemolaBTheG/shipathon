@@ -1,3 +1,5 @@
+import { trackLifecycleEvent } from "@/services/lifecycle-events";
+import { useFocusedAnalyticsEvent } from "@/hooks/use-focused-analytics-event";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useNavigation } from "expo-router";
 import {
@@ -37,6 +39,11 @@ export default function BadgesScreen() {
     queryFn: getBadges,
     queryKey: ["badges"],
   });
+  useFocusedAnalyticsEvent(
+    badgesQuery.isError ? "badges_load_failed" : badgesQuery.isSuccess ? "badges_ready" : null,
+    "collection",
+    { badge_count: badgesQuery.data?.length, earned_count: badgesQuery.data?.filter((badge) => badge.milestones.some((milestone) => milestone.unlocked)).length },
+  );
   const itemWidth = (width - HORIZONTAL_PADDING * 2 - COLUMN_GAP * 2) / 3;
   const badges = useMemo(() => {
     const filtered = (badgesQuery.data ?? []).filter((badge) => {
@@ -72,17 +79,26 @@ export default function BadgesScreen() {
               items: [
                 createFilterAction({
                   label: t("All badges"),
-                  onPress: () => setFilter("all"),
+                  onPress: () => {
+                    if (filter !== "all") trackLifecycleEvent("badges_filter_changed", { filter: "all" });
+                    setFilter("all");
+                  },
                   selected: filter === "all",
                 }),
                 createFilterAction({
                   label: t("Earned"),
-                  onPress: () => setFilter("earned"),
+                  onPress: () => {
+                    if (filter !== "earned") trackLifecycleEvent("badges_filter_changed", { filter: "earned" });
+                    setFilter("earned");
+                  },
                   selected: filter === "earned",
                 }),
                 createFilterAction({
                   label: t("Not yet earned"),
-                  onPress: () => setFilter("locked"),
+                  onPress: () => {
+                    if (filter !== "locked") trackLifecycleEvent("badges_filter_changed", { filter: "locked" });
+                    setFilter("locked");
+                  },
                   selected: filter === "locked",
                 }),
               ],
@@ -93,17 +109,26 @@ export default function BadgesScreen() {
               items: [
                 createFilterAction({
                   label: t("Badge path"),
-                  onPress: () => setSort("default"),
+                  onPress: () => {
+                    if (sort !== "default") trackLifecycleEvent("badges_sort_changed", { sort: "default" });
+                    setSort("default");
+                  },
                   selected: sort === "default",
                 }),
                 createFilterAction({
                   label: t("Closest to earning"),
-                  onPress: () => setSort("progress"),
+                  onPress: () => {
+                    if (sort !== "progress") trackLifecycleEvent("badges_sort_changed", { sort: "progress" });
+                    setSort("progress");
+                  },
                   selected: sort === "progress",
                 }),
                 createFilterAction({
                   label: t("Title"),
-                  onPress: () => setSort("title"),
+                  onPress: () => {
+                    if (sort !== "title") trackLifecycleEvent("badges_sort_changed", { sort: "title" });
+                    setSort("title");
+                  },
                   selected: sort === "title",
                 }),
               ],
@@ -155,7 +180,7 @@ function BadgeItem({ badge, width }: { badge: BadgeProgress; width: number }) {
       : `${Math.min(badge.current, target)} / ${target}`;
 
   return (
-    <Link asChild href={{ pathname: "/badge/[id]", params: { id: badge.id } }}>
+    <Link asChild href={{ pathname: "/badge/[id]", params: { id: badge.id } }} onPress={() => trackLifecycleEvent("badge_detail_opened", { badge_id: badge.id, tier, locked })}>
       <Link.Trigger>
         <Pressable
           accessibilityLabel={t("View {{title}} badge", { title })}

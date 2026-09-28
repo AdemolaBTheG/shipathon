@@ -1,3 +1,7 @@
+import { useDiscoverySearchEvents } from "@/hooks/use-discovery-search-events";
+import { trackLifecycleEvent } from "@/services/lifecycle-events";
+import { BacklogSaveCancelledError } from "@/lib/backlog-save-limit";
+import { appHaptics } from "@/lib/haptics";
 import { LegendList } from "@legendapp/list";
 import * as Burnt from "burnt";
 import {
@@ -108,6 +112,19 @@ export default function GenreGamesScreen() {
     sort,
   ]);
 
+  useDiscoverySearchEvents({
+    source: "genre",
+    browseId: genre?.id,
+    query,
+    enabled: Boolean(genre),
+    search: gameSearch,
+    inputSource: sourceUrl ? "link_resolution" : "manual",
+    visibleCount: visibleResults.length,
+    availability: availabilityFilter,
+    release: releaseFilter,
+    sort,
+  });
+
   useLayoutEffect(() => {
     navigation.setOptions({
       headerSearchBarOptions: genre
@@ -138,17 +155,17 @@ export default function GenreGamesScreen() {
                   items: [
                     createFilterAction({
                       label: t("All games"),
-                      onPress: () => setAvailabilityFilter("all"),
+                      onPress: () => { trackLifecycleEvent("discovery_filter_changed", { source: "genre", filter: "availability", value: "all" }); setAvailabilityFilter("all"); },
                       selected: availabilityFilter === "all",
                     }),
                     createFilterAction({
                       label: t("Not tracked"),
-                      onPress: () => setAvailabilityFilter("untracked"),
+                      onPress: () => { trackLifecycleEvent("discovery_filter_changed", { source: "genre", filter: "availability", value: "untracked" }); setAvailabilityFilter("untracked"); },
                       selected: availabilityFilter === "untracked",
                     }),
                     createFilterAction({
                       label: t("Already tracked"),
-                      onPress: () => setAvailabilityFilter("tracked"),
+                      onPress: () => { trackLifecycleEvent("discovery_filter_changed", { source: "genre", filter: "availability", value: "tracked" }); setAvailabilityFilter("tracked"); },
                       selected: availabilityFilter === "tracked",
                     }),
                   ],
@@ -158,17 +175,17 @@ export default function GenreGamesScreen() {
                   items: [
                     createFilterAction({
                       label: t("Any release"),
-                      onPress: () => setReleaseFilter("all"),
+                      onPress: () => { trackLifecycleEvent("discovery_filter_changed", { source: "genre", filter: "release", value: "all" }); setReleaseFilter("all"); },
                       selected: releaseFilter === "all",
                     }),
                     createFilterAction({
                       label: t("Released"),
-                      onPress: () => setReleaseFilter("released"),
+                      onPress: () => { trackLifecycleEvent("discovery_filter_changed", { source: "genre", filter: "release", value: "released" }); setReleaseFilter("released"); },
                       selected: releaseFilter === "released",
                     }),
                     createFilterAction({
                       label: t("Upcoming or TBA"),
-                      onPress: () => setReleaseFilter("upcoming"),
+                      onPress: () => { trackLifecycleEvent("discovery_filter_changed", { source: "genre", filter: "release", value: "upcoming" }); setReleaseFilter("upcoming"); },
                       selected: releaseFilter === "upcoming",
                     }),
                   ],
@@ -178,22 +195,22 @@ export default function GenreGamesScreen() {
                   items: [
                     createFilterAction({
                       label: t("Popular"),
-                      onPress: () => setSort("popular"),
+                      onPress: () => { trackLifecycleEvent("discovery_filter_changed", { source: "genre", filter: "sort", value: "popular" }); setSort("popular"); },
                       selected: sort === "popular",
                     }),
                     createFilterAction({
                       label: t("Newest first"),
-                      onPress: () => setSort("newest"),
+                      onPress: () => { trackLifecycleEvent("discovery_filter_changed", { source: "genre", filter: "sort", value: "newest" }); setSort("newest"); },
                       selected: sort === "newest",
                     }),
                     createFilterAction({
                       label: t("Oldest first"),
-                      onPress: () => setSort("oldest"),
+                      onPress: () => { trackLifecycleEvent("discovery_filter_changed", { source: "genre", filter: "sort", value: "oldest" }); setSort("oldest"); },
                       selected: sort === "oldest",
                     }),
                     createFilterAction({
                       label: t("Title"),
-                      onPress: () => setSort("title"),
+                      onPress: () => { trackLifecycleEvent("discovery_filter_changed", { source: "genre", filter: "sort", value: "title" }); setSort("title"); },
                       selected: sort === "title",
                     }),
                   ],
@@ -243,15 +260,18 @@ export default function GenreGamesScreen() {
       });
 
       try {
-        await saveGameToBacklog(game, sourceUrl ? { sourceUrl } : undefined);
+        await saveGameToBacklog(game, { analyticsSource: "genre", ...(sourceUrl ? { sourceUrl } : {}) });
+        appHaptics.saved();
         if (sourceUrl) router.setParams({ sourceUrl: undefined });
         Burnt.toast({ title: t("Added to backlog") });
-      } catch {
+      } catch (saveError) {
         setGameStatuses((current) => {
           const next = new Map(current);
           next.delete(game.id);
           return next;
         });
+        if (saveError instanceof BacklogSaveCancelledError) return;
+        appHaptics.error(saveError);
         Burnt.toast({
           preset: "error",
           title: t("Unable to add game"),
@@ -275,13 +295,17 @@ export default function GenreGamesScreen() {
       }
 
       paginationRequestInFlight.current = true;
+      trackLifecycleEvent("game_search_page_requested", { source: "genre", query_length: query.trim().length, retry: retryAfterError });
       void gameSearch
         .fetchNextPage({ cancelRefetch: false })
+        .then((result) => {
+          trackLifecycleEvent(result.isFetchNextPageError ? "game_search_page_failed" : "game_search_page_loaded", { source: "genre", query_length: query.trim().length, page_count: result.data?.pages.length });
+        })
         .finally(() => {
           paginationRequestInFlight.current = false;
         });
     },
-    [gameSearch],
+    [gameSearch, query],
   );
 
   if (!genre) {
@@ -331,6 +355,11 @@ export default function GenreGamesScreen() {
         <GameSearchResultRow
           coverHeight={coverHeight}
           coverWidth={coverWidth}
+          detailsHref={{ pathname: "/game/[id]", params: { id: String(item.id), entrySource: "genre", ...(sourceUrl ? { sourceUrl } : {}) } }}
+          onOpenDetails={() => {
+            appHaptics.navigate();
+            trackLifecycleEvent("game_search_result_selected", { source: "genre", game_id: item.id, result_position: index + 1, query_length: query.trim().length });
+          }}
           game={item}
           index={index}
           isSaving={savingGameId === item.id}

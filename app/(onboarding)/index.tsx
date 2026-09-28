@@ -1,4 +1,5 @@
 import { colors, theme } from "@/constants/theme";
+import { appHaptics } from "@/lib/haptics";
 import MaskedView from "@expo/ui/community/masked-view";
 import { Image } from "expo-image";
 import { Link, Redirect } from "expo-router";
@@ -7,7 +8,6 @@ import { PressableScale, type AnimatedPressableOptions } from "pressto";
 import { forwardRef, useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, Text, useWindowDimensions, View } from "react-native";
-import { Presets } from "react-native-pulsar";
 import Animated, {
   cancelAnimation,
   Easing,
@@ -240,7 +240,7 @@ export default function OnboardingWelcomeScreen() {
     <Link
       href="/(onboarding)/platforms"
       onPress={() => {
-        Presets.snap();
+        appHaptics.advance();
         void setStep("platforms");
       }}
       asChild

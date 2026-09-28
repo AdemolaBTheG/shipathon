@@ -1,9 +1,11 @@
+import { trackLifecycleEvent } from "@/services/lifecycle-events";
+import { BacklogSaveCancelledError } from "@/lib/backlog-save-limit";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import * as Burnt from "burnt";
-import { useFocusEffect, useNavigation, useRouter } from "expo-router";
+import { useFocusEffect, useIsFocused, useNavigation, useRouter } from "expo-router";
 import { useCallback, useLayoutEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { FlatList, StyleSheet, useWindowDimensions } from "react-native";
+import { FlatList, StyleSheet, useWindowDimensions, type ViewToken } from "react-native";
 
 import { FriendsPlayingRail } from "@/components/friends-playing-rail";
 import {
@@ -27,6 +29,7 @@ import {
   createHeaderRightOptions,
 } from "@/lib/header-item-options";
 import { getGame, type GameRecommendation } from "@/lib/igdb";
+import { appHaptics } from "@/lib/haptics";
 import { rankGamesByPlatformPreferences } from "@/lib/platform-preferences";
 import { useOnboarding } from "@/providers/onboarding-provider";
 import { syncSharedBacklog } from "@/services/sharing";
@@ -42,6 +45,8 @@ type HomeBlock =
   | "friends-playing"
   | "quick-wins";
 
+const HOME_VIEWABILITY_CONFIG = { itemVisiblePercentThreshold: 50 };
+
 const HOME_BLOCKS: HomeBlock[] = [
   "coming-soon",
   "recommendation",
@@ -55,6 +60,11 @@ export default function HomeScreen() {
   const navigation = useNavigation();
   const queryClient = useQueryClient();
   const router = useRouter();
+  const isFocused = useIsFocused();
+  const [visibleBlocks, setVisibleBlocks] = useState<Set<HomeBlock>>(new Set());
+  const onViewableItemsChanged = useCallback(({ viewableItems }: { viewableItems: ViewToken<HomeBlock>[] }) => {
+    setVisibleBlocks(new Set(viewableItems.filter((item) => item.isViewable).map((item) => item.item)));
+  }, []);
   const { isConfigured, isLoading, isPro, isSupported, presentPaywall } =
     useRevenueCat();
   const { width } = useWindowDimensions();
@@ -78,10 +88,11 @@ export default function HomeScreen() {
   );
   const heroBackdropHeight = Math.min(440, Math.max(380, heroTopInset + 180));
 
-  const handlePresentPaywall = useCallback(async () => {
+  const handlePresentPaywall = useCallback(async (source = "home_header") => {
     if (isLoading || isPresentingPaywall) return;
 
     if (!isSupported || !isConfigured) {
+      appHaptics.warning();
       Burnt.toast({
         preset: "error",
         title: t("Joylogue Pro is unavailable right now"),
@@ -91,7 +102,7 @@ export default function HomeScreen() {
 
     try {
       setIsPresentingPaywall(true);
-      await presentPaywall();
+      await presentPaywall({ source, trigger: source === "home_shuffle" ? "pro_feature" : "manual" });
     } catch {
       Burnt.toast({
         preset: "error",
@@ -115,14 +126,14 @@ export default function HomeScreen() {
       headerShadowVisible: false,
       headerShown: true,
       headerTransparent: true,
-      title: "Joylogue",
+      title: "Savepoint",
       ...createHeaderLeftOptions(() => [
         {
           accessibilityHint: t("Opens the Joylogue Pro paywall"),
-          accessibilityLabel: "Joylogue Pro",
+          accessibilityLabel: "Savepoint Pro",
           disabled: isLoading || isPresentingPaywall,
           icon: { type: "sfSymbol", name: "crown.fill" },
-          label: "Joylogue Pro",
+          label: "Savepoint Pro",
           onPress: () => void handlePresentPaywall(),
           tintColor: colors.primary,
           type: "button",
@@ -134,7 +145,10 @@ export default function HomeScreen() {
           accessibilityLabel: t("Badges"),
           icon: { type: "sfSymbol", name: "trophy.fill" },
           label: t("Badges"),
-          onPress: () => router.push("/badges"),
+          onPress: () => {
+            appHaptics.navigate();
+            router.push("/badges");
+          },
           tintColor: colors.primary,
           type: "button",
         },
@@ -143,7 +157,10 @@ export default function HomeScreen() {
           accessibilityLabel: t("Add game"),
           icon: { type: "sfSymbol", name: "plus" },
           label: t("Add game"),
-          onPress: () => router.push("/add"),
+          onPress: () => {
+            appHaptics.add();
+            router.push("/add");
+          },
           tintColor: colors.primary,
           type: "button",
         },
@@ -252,8 +269,9 @@ export default function HomeScreen() {
   function handleShufflePick() {
     if (!wantToPlayGames || wantToPlayGames.length < 2) return;
 
+    trackLifecycleEvent("tonight_pick_shuffle_requested", { game_id: pickedGame?.igdbId, candidate_count: wantToPlayGames.length, is_pro: isPro });
     if (!isPro) {
-      void handlePresentPaywall();
+      void handlePresentPaywall("home_shuffle");
       return;
     }
 
@@ -264,6 +282,8 @@ export default function HomeScreen() {
       wantToPlayGames[(currentIndex + 1) % wantToPlayGames.length].igdbId;
 
     setPickGameId(nextPickId);
+    trackLifecycleEvent("tonight_pick_shuffled", { previous_game_id: pickedGame?.igdbId, game_id: nextPickId });
+    appHaptics.shuffle();
     void setTonightPickGameId(nextPickId)
       .then(() => requestWidgetSync({ isPro }))
       .catch((widgetError) => {
@@ -276,9 +296,13 @@ export default function HomeScreen() {
   async function handleStartPick() {
     if (!pickedGame || startingGameId !== null) return;
 
+    trackLifecycleEvent("tonight_pick_start_requested", { game_id: pickedGame.igdbId });
     setStartingGameId(pickedGame.igdbId);
     try {
-      await updateBacklogStatus(pickedGame.igdbId, "playing");
+      const updatedItem = await updateBacklogStatus(pickedGame.igdbId, "playing");
+      if (!updatedItem) throw new Error(t("Unable to start game"));
+      appHaptics.start();
+      trackLifecycleEvent("tonight_pick_started", { game_id: pickedGame.igdbId });
       void queryClient.invalidateQueries({
         queryKey: homeQuickWinsBacklogQueryKey,
       });
@@ -291,10 +315,15 @@ export default function HomeScreen() {
       const nextPickId = remainingGames[0]?.igdbId ?? null;
       setWantToPlayGames(remainingGames);
       setPickGameId(nextPickId);
-      await setTonightPickGameId(nextPickId);
-      await requestWidgetSync({ isPro });
+      void setTonightPickGameId(nextPickId)
+        .then(() => requestWidgetSync({ isPro }))
+        .catch((widgetError) => {
+          console.warn("Unable to update Tonight's Pick widget.", widgetError);
+        });
       Burnt.toast({ title: t("Ready to play") });
     } catch {
+      trackLifecycleEvent("tonight_pick_start_failed", { game_id: pickedGame.igdbId });
+      appHaptics.error();
       Burnt.toast({
         preset: "error",
         title: t("Unable to start game"),
@@ -310,7 +339,8 @@ export default function HomeScreen() {
     setSavingRecommendationId(game.id);
     setTrackedGameIds((current) => new Set(current).add(game.id));
     try {
-      await saveGameToBacklog(game);
+      await saveGameToBacklog(game, { analyticsSource: "home_recommendation" });
+      appHaptics.saved();
       void queryClient.invalidateQueries({
         queryKey: homeQuickWinsBacklogQueryKey,
       });
@@ -318,12 +348,14 @@ export default function HomeScreen() {
         console.warn("Unable to publish backlog update", syncError);
       });
       Burnt.toast({ title: t("Added to backlog") });
-    } catch {
+    } catch (saveError) {
       setTrackedGameIds((current) => {
         const next = new Set(current);
         next.delete(game.id);
         return next;
       });
+      if (saveError instanceof BacklogSaveCancelledError) return;
+      appHaptics.error(saveError);
       Burnt.toast({
         preset: "error",
         title: t("Unable to add game"),
@@ -340,6 +372,7 @@ export default function HomeScreen() {
       case "recommendation":
         return (
           <GameRecommendationFeature
+            isVisible={isFocused && visibleBlocks.has("recommendation")}
             excludedGameIds={trackedGameIds}
             onAdd={handleAddRecommendation}
             savingGameId={savingRecommendationId}
@@ -358,6 +391,8 @@ export default function HomeScreen() {
       contentContainerStyle={styles.content}
       contentInsetAdjustmentBehavior="automatic"
       data={HOME_BLOCKS}
+      onViewableItemsChanged={onViewableItemsChanged}
+      viewabilityConfig={HOME_VIEWABILITY_CONFIG}
       keyExtractor={(item) => item}
       ListHeaderComponent={
         <TonightsPick
@@ -370,7 +405,10 @@ export default function HomeScreen() {
           mainStorySeconds={
             pickedGameDetails.data?.estimatedPlaytime?.mainStorySeconds ?? null
           }
-          onAdd={() => router.push("/add")}
+          onAdd={() => {
+            appHaptics.add();
+            router.push("/add");
+          }}
           onShuffle={handleShufflePick}
           onStart={handleStartPick}
           topInset={heroTopInset}

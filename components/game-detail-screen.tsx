@@ -1,3 +1,6 @@
+import { trackLifecycleEvent } from "@/services/lifecycle-events";
+import { getAnalyticsLinkSource } from "@/lib/discovery-analytics";
+import { BacklogSaveCancelledError } from "@/lib/backlog-save-limit";
 import { Galeria } from "@nandorojo/galeria";
 import { useQuery } from "@tanstack/react-query";
 import * as Burnt from "burnt";
@@ -6,6 +9,7 @@ import {
   Link,
   router,
   useFocusEffect,
+  useIsFocused,
   useLocalSearchParams,
   useNavigation,
   usePreventZoomTransitionDismissal,
@@ -13,8 +17,7 @@ import {
 import { SymbolView, type SymbolViewProps } from "expo-symbols";
 import * as WebBrowser from "expo-web-browser";
 import { PressableOpacity, PressableScale } from "pressto";
-import { usePostHog } from "posthog-react-native";
-import { type ReactNode, useCallback, useLayoutEffect, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   ActivityIndicator,
@@ -38,7 +41,10 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { GameCoverPlaceholder } from "@/components/game-cover-placeholder";
 import { GameCoverShine } from "@/components/game-cover-shine";
 import { GameDetailSkeleton } from "@/components/game-detail-skeleton";
+import { GameFactsSection } from "@/components/game-facts-section";
 import { GameProgressCard } from "@/components/game-progress-card";
+import { GameReleaseAlertRow } from "@/components/game-release-alert-row";
+import { GameSourceRow } from "@/components/game-source-row";
 import { GameTrailerPlayer } from "@/components/game-trailer-player";
 import { RatingStar } from "@/components/rating-star";
 import { StatusMenu } from "@/components/status-menu";
@@ -52,11 +58,14 @@ import {
 } from "@/db/repository";
 import type { BacklogStatus } from "@/db/schema";
 import { useCoverDrift } from "@/hooks/use-cover-drift";
+import { getGameSource } from "@/lib/game-source";
+import { appHaptics } from "@/lib/haptics";
 import { createHeaderRightOptions } from "@/lib/header-item-options";
 import type { GameWebsite } from "@/lib/igdb";
 import { getGame } from "@/lib/igdb";
 import { getIgdbImageUrl } from "@/lib/igdb-image";
 import { formatRating, getRatingStarState } from "@/lib/rating";
+import { isUpcomingRelease } from "@/lib/release-alert";
 
 type SymbolName = NonNullable<SymbolViewProps["name"]>;
 
@@ -242,13 +251,17 @@ export default function GameDetailScreen({
   zoomTarget = true,
 }: GameDetailScreenProps) {
   const { i18n, t } = useTranslation();
-  const posthog = usePostHog();
-  const { id, sourceUrl } = useLocalSearchParams<{
+  const isFocused = useIsFocused();
+  const { id, sourceUrl, entrySource } = useLocalSearchParams<{
     id: string;
     sourceUrl?: string;
+    entrySource?: string;
   }>();
   const gameId = Number(id);
   const isValidGameId = Number.isInteger(gameId) && gameId > 0;
+  const viewedGameRef = useRef<number | null>(null);
+  const failedGameRef = useRef<number | null>(null);
+  const galleryPositionRef = useRef<string | null>(null);
   const navigation = useNavigation();
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
@@ -273,8 +286,13 @@ export default function GameDetailScreen({
     gcTime: 24 * 60 * 60 * 1_000,
   });
   const highQualityCoverUrl = getIgdbImageUrl(game?.coverUrl, "cover_big_2x");
+  const [viewabilitySignal, setViewabilitySignal] = useState(0);
   const [isSaving, setIsSaving] = useState(false);
   const [isSaved, setIsSaved] = useState(false);
+  const [savedSource, setSavedSource] = useState<{
+    gameId: number;
+    url: string | null;
+  } | null>(null);
   const [backlogStatus, setBacklogStatus] =
     useState<BacklogStatus>("want-to-play");
   const [progressCurrent, setProgressCurrent] = useState(0);
@@ -363,13 +381,29 @@ export default function GameDetailScreen({
     };
   });
 
+  useEffect(() => {
+    if (!isFocused) return;
+    if (game && viewedGameRef.current !== game.id) {
+      viewedGameRef.current = game.id;
+      trackLifecycleEvent("game_detail_viewed", {
+        game_id: game.id,
+        source: ["search", "genre", "platform", "link_resolution", "library", "home_feed", "home_recommendation", "upcoming", "quick_wins", "tonights_pick", "notification"].includes(entrySource ?? "") ? entrySource : sourceUrl ? "link_resolution" : "app",
+        link_source: getAnalyticsLinkSource(sourceUrl),
+      });
+    }
+    if (!game && gameRequestError && failedGameRef.current !== gameId) {
+      failedGameRef.current = gameId;
+      trackLifecycleEvent("game_detail_failed", { game_id: gameId });
+    }
+  }, [entrySource, game, gameId, gameRequestError, isFocused, sourceUrl]);
+
   useLayoutEffect(() => {
     navigation.setOptions({
       title: game?.name ?? t("Game"),
       ...createHeaderRightOptions(
-        game && isSaved
+        game
           ? () => [
-              {
+              ...(isSaved ? [{
                 type: "button",
                 label: t("Rate"),
                 icon: {
@@ -379,11 +413,27 @@ export default function GameDetailScreen({
                 tintColor: colors.primary,
                 accessibilityLabel: t("Rate {{name}}", { name: game.name }),
                 accessibilityHint: t("Opens the game rating control"),
-                onPress: () =>
+                onPress: () => {
+                  appHaptics.navigate();
                   router.push({
                     pathname: "/rating",
                     params: { id: String(game.id) },
-                  }),
+                  });
+                },
+              } as const] : []),
+              {
+                type: "button",
+                label: t("Recommend to a friend"),
+                icon: { type: "sfSymbol", name: "paperplane" },
+                tintColor: colors.primary,
+                accessibilityLabel: t("Recommend to a friend"),
+                onPress: () => {
+                  appHaptics.navigate();
+                  router.push({
+                    pathname: "/recommend-game",
+                    params: { id: String(game.id) },
+                  });
+                },
               },
             ]
           : undefined,
@@ -402,6 +452,10 @@ export default function GameDetailScreen({
 
           const savedItem = backlog.find((item) => item.igdbId === game.id);
           setIsSaved(Boolean(savedItem));
+          setSavedSource({
+            gameId: game.id,
+            url: savedItem?.backlog.sourceUrl ?? null,
+          });
           if (!savedItem) {
             setBacklogStatus("want-to-play");
             setProgressCurrent(0);
@@ -432,22 +486,23 @@ export default function GameDetailScreen({
 
     setIsSaving(true);
     try {
+      const originalUrl = getGameSource(sourceUrl)?.url;
       await saveGameToBacklog(game, {
         status,
-        ...(sourceUrl ? { sourceUrl } : {}),
+        analyticsSource: sourceUrl ? "link_resolution" : "game_detail",
+        ...(originalUrl ? { sourceUrl: originalUrl } : {}),
       });
+      appHaptics.saved();
       setIsSaved(true);
+      setSavedSource({ gameId: game.id, url: originalUrl ?? null });
       setBacklogStatus(status);
-      posthog.capture("game_saved", {
-        game_id: game.id,
-        status,
-        source: sourceUrl ? "link_resolution" : "game_detail",
-      });
       if (showToast) {
         Burnt.toast({ title: t("Added to backlog") });
       }
       return true;
     } catch (saveError) {
+      if (saveError instanceof BacklogSaveCancelledError) return;
+      appHaptics.error(saveError);
       Burnt.toast({
         title:
           saveError instanceof Error
@@ -469,19 +524,20 @@ export default function GameDetailScreen({
   async function handleStatusChange(status: BacklogStatus) {
     if (!game || status === backlogStatus) return;
 
+    trackLifecycleEvent("game_status_change_requested", { game_id: game.id, status, previous_status: backlogStatus, source: "game_detail" });
     try {
       const updatedItem = await updateBacklogStatus(game.id, status);
-      posthog.capture("backlog_status_changed", {
-        game_id: game.id,
-        status,
-      });
+      if (!updatedItem) throw new Error(t("Unable to update status"));
+      if (status === "completed") appHaptics.completed();
+      else if (status === "playing") appHaptics.start();
+      else appHaptics.confirm();
       setBacklogStatus(status);
-      if (updatedItem) {
-        setProgressCurrent(updatedItem.progressCurrent);
-        setProgressTotal(updatedItem.progressTotal);
-        setStartedAt(updatedItem.startedAt);
-      }
+      setProgressCurrent(updatedItem.progressCurrent);
+      setProgressTotal(updatedItem.progressTotal);
+      setStartedAt(updatedItem.startedAt);
     } catch (statusError) {
+      trackLifecycleEvent("game_status_change_failed", { game_id: game.id, status, source: "game_detail" });
+      appHaptics.error(statusError);
       Burnt.toast({
         title:
           statusError instanceof Error
@@ -495,6 +551,7 @@ export default function GameDetailScreen({
   function handleOpenProgress() {
     if (!game) return;
 
+    appHaptics.navigate();
     router.push({
       pathname: "/progress",
       params: { id: String(game.id) },
@@ -509,6 +566,8 @@ export default function GameDetailScreen({
         { paddingBottom: insets.bottom + theme.spacing.xl * 2 },
       ]}
       onScroll={handleScroll}
+      onMomentumScrollEnd={() => setViewabilitySignal((value) => value + 1)}
+      onScrollEndDrag={() => setViewabilitySignal((value) => value + 1)}
       scrollEventThrottle={16}
       showsVerticalScrollIndicator={false}
       style={styles.container}
@@ -652,6 +711,9 @@ export default function GameDetailScreen({
           </View>
 
           <View style={styles.bodyContent}>
+            {isSaved && savedSource?.gameId === game.id ? (
+              <GameSourceRow gameId={game.id} key={game.id} sourceUrl={savedSource.url} />
+            ) : null}
             {isSaved ? (
               <View style={styles.progressSection}>
                 <View style={styles.progressSectionHeader}>
@@ -717,14 +779,29 @@ export default function GameDetailScreen({
                 <Text style={styles.sectionTitle}>{t("Details")}</Text>
                 <View style={styles.detailsCard}>
                   {game.releaseDate ? (
-                    <DetailRow
-                      icon={detailSymbols.release}
-                      label={t("Release date")}
-                      value={formatReleaseDate(
-                        game.releaseDate,
-                        i18n.resolvedLanguage,
-                      )}
-                    />
+                    <>
+                      <DetailRow
+                        icon={detailSymbols.release}
+                        label={t("Release date")}
+                        value={formatReleaseDate(
+                          game.releaseDate,
+                          i18n.resolvedLanguage,
+                        )}
+                      />
+                      {process.env.EXPO_OS !== "web" &&
+                      isSaved &&
+                      isUpcomingRelease(game.releaseDate) ? (
+                        <GameReleaseAlertRow
+                          formattedReleaseDate={formatReleaseDate(
+                            game.releaseDate,
+                            i18n.resolvedLanguage,
+                          )}
+                          gameId={game.id}
+                          gameName={game.name}
+                          releaseDate={game.releaseDate}
+                        />
+                      ) : null}
+                    </>
                   ) : null}
                   {game.developers?.length ? (
                     <DetailRow
@@ -784,6 +861,7 @@ export default function GameDetailScreen({
                     )
                     .map((website, index, websites) => (
                       <WebsiteRow
+                        gameId={game.id}
                         isLast={index === websites.length - 1}
                         key={`${website.type}-${website.url}`}
                         website={website}
@@ -837,11 +915,13 @@ export default function GameDetailScreen({
                     <Pressable
                       accessibilityRole="button"
                       accessibilityState={{ expanded: isDescriptionExpanded }}
-                      onPress={() =>
+                      onPress={() => {
+                        appHaptics.selection();
+                        trackLifecycleEvent("game_description_toggled", { game_id: game.id, expanded: !isDescriptionExpanded });
                         setExpandedDescriptionId((currentGameId) =>
                           currentGameId === game.id ? null : game.id,
-                        )
-                      }
+                        );
+                      }}
                       style={styles.descriptionToggle}
                     >
                       <Text style={styles.descriptionToggleText}>
@@ -854,6 +934,7 @@ export default function GameDetailScreen({
                 </Animated.View>
               </View>
             ) : null}
+            <GameFactsSection gameId={game.id} viewabilitySignal={viewabilitySignal} />
             {game.screenshots?.length ? (
               <View style={styles.mediaSection}>
                 <Text style={styles.sectionTitle}>{t("Screenshots")}</Text>
@@ -865,7 +946,19 @@ export default function GameDetailScreen({
                 >
                   <Galeria urls={game.screenshots} theme="dark">
                     {game.screenshots.map((screenshot, index) => (
-                      <Galeria.Image index={index} key={screenshot}>
+                      <Galeria.Image
+                        index={index}
+                        key={screenshot}
+                        onIndexChange={(event) => {
+                          const position = event.nativeEvent.currentIndex;
+                          const key = `${game.id}:${position}`;
+                          if (galleryPositionRef.current === key) return;
+                          const wasOpen = galleryPositionRef.current !== null;
+                          galleryPositionRef.current = key;
+                          trackLifecycleEvent(wasOpen ? "game_screenshot_viewed" : "game_screenshots_opened", { game_id: game.id, screenshot_position: position + 1, screenshot_count: game.screenshots?.length });
+                        }}
+                        onDismiss={() => { galleryPositionRef.current = null; }}
+                      >
                         <Image
                           source={screenshot}
                           contentFit="cover"
@@ -887,6 +980,7 @@ export default function GameDetailScreen({
               <View style={styles.mediaSection}>
                 <Text style={styles.sectionTitle}>{t("Trailer")}</Text>
                 <GameTrailerPlayer
+                  gameId={game.id}
                   height={Math.round((width - 40) * (9 / 16))}
                   videoId={game.trailerVideoId}
                   width={width - 40}
@@ -925,9 +1019,11 @@ function DetailRow({
 }
 
 function WebsiteRow({
+  gameId,
   isLast,
   website,
 }: {
+  gameId: number;
   isLast: boolean;
   website: GameWebsite;
 }) {
@@ -937,14 +1033,21 @@ function WebsiteRow({
   const host = getWebsiteHost(website.url);
 
   async function openWebsite() {
+    trackLifecycleEvent("game_website_open_requested", { game_id: gameId, website_type: presentation.icon });
+    appHaptics.navigate();
     try {
-      await WebBrowser.openBrowserAsync(website.url, {
+      const result = await WebBrowser.openBrowserAsync(website.url, {
         controlsColor: colors.primary,
         dismissButtonStyle: "close",
         enableBarCollapsing: true,
         toolbarColor: colors.background,
       });
+      trackLifecycleEvent(result.type === WebBrowser.WebBrowserResultType.LOCKED ? "game_website_open_failed" : "game_website_open_completed", {
+        game_id: gameId, website_type: presentation.icon, browser_result: result.type,
+      });
     } catch {
+      trackLifecycleEvent("game_website_open_failed", { game_id: gameId, website_type: presentation.icon, reason: "browser_error" });
+      appHaptics.error();
       Burnt.toast({ preset: "error", title: t("Unable to open link") });
     }
   }
