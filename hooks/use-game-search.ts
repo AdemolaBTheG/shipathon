@@ -1,5 +1,5 @@
 import { useInfiniteQuery } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import {
@@ -77,14 +77,16 @@ export function useGameSearch(query: string, genreId: number | null = null) {
   });
 
   const isCurrentQuery = normalizedQuery === debouncedQuery;
-  const results = isCurrentQuery
-    ? rankGamesByPlatformPreferences(
-        getUniqueSearchResults(
-          searchQuery.data?.pages.map((page) => page.games) ?? [],
-        ),
-        state.selectedPlatformIds,
-      )
-    : [];
+  const results = useMemo(() => {
+    if (!isCurrentQuery) return [];
+    // Rank each page before appending it. Ranking all loaded pages together
+    // moves already visible rows whenever a later page has preferred platforms.
+    return getUniqueSearchResults(
+      searchQuery.data?.pages.map(page =>
+        rankGamesByPlatformPreferences(page.games, state.selectedPlatformIds),
+      ) ?? [],
+    );
+  }, [isCurrentQuery, searchQuery.data?.pages, state.selectedPlatformIds]);
   const error =
     isCurrentQuery && searchQuery.error ? t("Unable to load games") : null;
 

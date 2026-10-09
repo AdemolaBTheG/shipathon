@@ -1,6 +1,6 @@
+import { getProgressColor } from "@/lib/progress-color";
 import {
   Canvas,
-  interpolateColors,
   Path,
   Skia,
 } from "@shopify/react-native-skia";
@@ -57,11 +57,7 @@ export function GameProgressArc({ current, total }: GameProgressArcProps) {
   }, [progress, reduceMotion, targetProgress]);
 
   const progressColor = useDerivedValue(() =>
-    interpolateColors(
-      progress.value,
-      [0, 0.5, 1],
-      ["#72A8FF", colors.primary, colors.success],
-    ),
+    getProgressColor(progress.value * 100),
   );
 
   return (

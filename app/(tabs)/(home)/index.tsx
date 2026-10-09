@@ -1,3 +1,6 @@
+import { GettingStarted } from "@/components/getting-started";
+import { ForgottenSaves } from "@/components/forgotten-saves";
+import { PlatformDiscovery } from "@/components/platform-discovery";
 import { trackLifecycleEvent } from "@/services/lifecycle-events";
 import { BacklogSaveCancelledError } from "@/lib/backlog-save-limit";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -40,6 +43,8 @@ import {
 
 type BacklogGame = Awaited<ReturnType<typeof getBacklog>>[number];
 type HomeBlock =
+  | "forgotten-saves"
+  | "platform-discovery"
   | "coming-soon"
   | "recommendation"
   | "friends-playing"
@@ -50,6 +55,8 @@ const HOME_VIEWABILITY_CONFIG = { itemVisiblePercentThreshold: 50 };
 const HOME_BLOCKS: HomeBlock[] = [
   "coming-soon",
   "recommendation",
+  "forgotten-saves",
+  "platform-discovery",
   "friends-playing",
   "quick-wins",
 ];
@@ -57,6 +64,7 @@ const HOME_BLOCKS: HomeBlock[] = [
 export default function HomeScreen() {
   const { t } = useTranslation();
   const { state } = useOnboarding();
+  const [discoveryRevision, setDiscoveryRevision] = useState(0);
   const navigation = useNavigation();
   const queryClient = useQueryClient();
   const router = useRouter();
@@ -126,14 +134,14 @@ export default function HomeScreen() {
       headerShadowVisible: false,
       headerShown: true,
       headerTransparent: true,
-      title: "Savepoint",
-      ...createHeaderLeftOptions(() => [
+      title: "Joylogue",
+      ...createHeaderLeftOptions(() => isPro || isLoading ? [] : [
         {
           accessibilityHint: t("Opens the Joylogue Pro paywall"),
-          accessibilityLabel: "Savepoint Pro",
+          accessibilityLabel: "Joylogue Pro",
           disabled: isLoading || isPresentingPaywall,
           icon: { type: "sfSymbol", name: "crown.fill" },
-          label: "Savepoint Pro",
+          label: "Joylogue Pro",
           onPress: () => void handlePresentPaywall(),
           tintColor: colors.primary,
           type: "button",
@@ -169,6 +177,7 @@ export default function HomeScreen() {
   }, [
     handlePresentPaywall,
     isLoading,
+    isPro,
     isPresentingPaywall,
     navigation,
     router,
@@ -251,7 +260,7 @@ export default function HomeScreen() {
       return () => {
         active = false;
       };
-    }, [isPro, state.selectedPlatformIds]),
+    }, [isPro, state.selectedPlatformIds, discoveryRevision]),
   );
 
   const pickedGame =
@@ -367,6 +376,10 @@ export default function HomeScreen() {
 
   function renderHomeBlock({ item }: { item: HomeBlock }) {
     switch (item) {
+      case "forgotten-saves":
+        return <ForgottenSaves />;
+      case "platform-discovery":
+        return <PlatformDiscovery onSaved={() => setDiscoveryRevision(value => value + 1)} />;
       case "coming-soon":
         return <UpcomingGamesRail />;
       case "recommendation":
@@ -395,6 +408,7 @@ export default function HomeScreen() {
       viewabilityConfig={HOME_VIEWABILITY_CONFIG}
       keyExtractor={(item) => item}
       ListHeaderComponent={
+        <GettingStarted emptyPick={wantToPlayGames !== null && !pickedGame}>
         <TonightsPick
           backdropHeight={heroBackdropHeight}
           game={pickedGame}
@@ -413,6 +427,7 @@ export default function HomeScreen() {
           onStart={handleStartPick}
           topInset={heroTopInset}
         />
+        </GettingStarted>
       }
       renderItem={renderHomeBlock}
       showsVerticalScrollIndicator={false}

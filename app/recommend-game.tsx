@@ -111,7 +111,12 @@ export default function RecommendGameScreen() {
               name: selectedFriend?.displayName ?? t("Friend"),
             }),
       });
-      if (navigation.isFocused()) router.back();
+      void queryClient.invalidateQueries({ queryKey: ["badges"] });
+      if (navigation.isFocused()) {
+        if (result.badgeUnlocks.length) {
+          router.replace({ pathname: "/badge-reveal", params: { unlocks: JSON.stringify(result.badgeUnlocks) } });
+        } else router.back();
+      }
     },
     onError: (error) => {
       console.error("Unable to send game recommendation", error);

@@ -1,6 +1,6 @@
 import { BacklogSaveCancelledError, createBacklogSaveGate } from "@/lib/backlog-save-limit";
 import { randomUUID } from "expo-crypto";
-import { desc, eq } from "drizzle-orm";
+import { and, desc, eq, isNull } from "drizzle-orm";
 
 import type { GameSearchResult } from "@/lib/igdb";
 import { normalizeRating } from "@/lib/rating";
@@ -133,6 +133,8 @@ async function persistGameToBacklog(
     notes?: string;
     status?: BacklogStatus;
     analyticsSource?: string;
+    onCreated?: (itemId: string) => void;
+    recommendation?: { senderId: string; name: string; avatarUrl: string | null; note: string };
   },
 ) {
   const now = new Date();
@@ -160,6 +162,7 @@ async function persistGameToBacklog(
       id: randomUUID(),
       gameId: game.id,
       sourceUrl: options?.sourceUrl,
+      recommendationJson: options?.recommendation ? JSON.stringify(options.recommendation) : null,
       notes: options?.notes,
       rating,
       status,
@@ -185,7 +188,8 @@ async function persistGameToBacklog(
       },
     });
   } else {
-    await backlogInsert.onConflictDoNothing({ target: backlogItems.gameId });
+    const [created] = await backlogInsert.onConflictDoNothing({ target: backlogItems.gameId }).returning({ id: backlogItems.id });
+    if (created) options?.onCreated?.(created.id);
   }
 
   const finalRating = rating === undefined ? existingItem?.rating ?? null : rating;
@@ -219,6 +223,22 @@ async function persistGameToBacklog(
   const unlocks = await syncBadgesAfterMutation();
   queueWidgetSync();
   return unlocks;
+}
+
+// Only undo this exact, untouched save; never remove an older or edited entry.
+export async function undoDiscoverySave(gameId: number, itemId: string) {
+  const removed = await db.delete(backlogItems).where(and(
+    eq(backlogItems.id, itemId), eq(backlogItems.gameId, gameId),
+    eq(backlogItems.status, "want-to-play"), eq(backlogItems.progressCurrent, 0),
+    eq(backlogItems.progressTotal, 100), isNull(backlogItems.rating),
+    isNull(backlogItems.notes), isNull(backlogItems.sourceUrl),
+    isNull(backlogItems.startedAt), isNull(backlogItems.completedAt),
+  )).returning({ id: backlogItems.id });
+  if (!removed.length) return false;
+  trackLifecycleEvent("game_save_undone", { game_id: gameId, entry_point: "home_platform_discovery" });
+  await syncBadgesAfterMutation();
+  queueWidgetSync();
+  return true;
 }
 
 export async function getBacklog() {

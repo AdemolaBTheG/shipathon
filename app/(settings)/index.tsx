@@ -9,11 +9,11 @@ import { reloadAppAsync } from "expo";
 import Constants from "expo-constants";
 import { Image } from "expo-image";
 import { useLocales } from "expo-localization";
-import { LinearGradient } from "expo-linear-gradient";
+import { ProCardBackground } from "@/components/pro-card-background";
 import * as Linking from "expo-linking";
 import { router } from "expo-router";
 import { SymbolView, type SymbolViewProps } from "expo-symbols";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -201,6 +201,8 @@ function SettingsRowView({
 }
 
 export default function SettingsScreen() {
+  const proCardBounds = useRef({ y: 0, height: 0 });
+  const [proCardVisible, setProCardVisible] = useState(true);
   const { t } = useTranslation();
   const locales = useLocales();
   const [isExportingBackup, setIsExportingBackup] = useState(false);
@@ -642,62 +644,65 @@ export default function SettingsScreen() {
             displayName={profileQuery.data?.displayName ?? t("Player")}
           />
 
-          <PressableScale
-            accessibilityLabel={
-              isPro ? t("Manage Joylogue Pro") : t("Open Joylogue Pro")
-            }
-            accessibilityRole="button"
-            disabled={isLoading}
-            onPress={() => void openSubscription()}
-            style={styles.proCard}
-          >
-            <LinearGradient
-              colors={["rgba(255,255,255,0.10)", "rgba(100,255,218,0.05)"]}
-              end={{ x: 1, y: 1 }}
-              start={{ x: 0, y: 0 }}
-              style={styles.proGradient}
+          <View onLayout={({ nativeEvent }) => { proCardBounds.current = nativeEvent.layout; }}>
+            <PressableScale
+              accessibilityLabel={
+                isPro ? t("Manage Joylogue Pro") : t("Open Joylogue Pro")
+              }
+              accessibilityRole="button"
+              disabled={isLoading}
+              onPress={() => void openSubscription()}
+              style={styles.proCard}
             >
-              <View style={styles.proIcon}>
-                <SymbolView
-                  fallback={<View style={styles.proIconFallback} />}
-                  name={{
-                    android: "auto_awesome",
-                    ios: "sparkles",
-                    web: "auto_awesome",
-                  }}
-                  size={26}
-                  tintColor={colors.text}
-                  weight="bold"
-                />
-              </View>
-
-              <View style={styles.proCopy}>
-                <View style={styles.proTitleRow}>
-                  <Text style={styles.proTitle}>Joylogue Pro</Text>
-                  {isPro ? (
-                    <Text style={styles.activeLabel}>{t("ACTIVE")}</Text>
-                  ) : null}
+              <ProCardBackground visible={proCardVisible} />
+              <View style={styles.proGradient}>
+                <View style={styles.proIcon}>
+                  <SymbolView
+                    fallback={<View style={styles.proIconFallback} />}
+                    name={{
+                      android: "auto_awesome",
+                      ios: "sparkles",
+                      web: "auto_awesome",
+                    }}
+                    size={26}
+                    tintColor={colors.text}
+                    weight="bold"
+                  />
                 </View>
-                <Text numberOfLines={2} style={styles.proDescription}>
-                  {isPro
-                    ? t("Your Pro features are active.")
-                    : t("Unlock the complete Joylogue experience.")}
-                </Text>
-              </View>
 
-              {isLoading ? (
-                <ActivityIndicator color={colors.text} size="small" />
-              ) : (
-                <View style={styles.proAction}>
-                  <Text style={styles.proActionText}>
-                    {isPro ? t("Manage") : t("View")}
+                <View style={styles.proCopy}>
+                  <View style={styles.proTitleRow}>
+                    <Text style={styles.proTitle}>Joylogue Pro</Text>
+                    {isPro ? (
+                      <Text style={styles.activeLabel}>{t("ACTIVE")}</Text>
+                    ) : null}
+                  </View>
+                  <Text style={styles.proDescription}>
+                    {isPro
+                      ? t("Your Pro features are active.")
+                      : t("Unlock the complete Joylogue experience.")}
                   </Text>
                 </View>
-              )}
-            </LinearGradient>
-          </PressableScale>
+
+                {isLoading ? (
+                  <ActivityIndicator color={colors.text} size="small" />
+                ) : (
+                  <View style={styles.proAction}>
+                    <Text style={styles.proActionText}>
+                      {isPro ? t("Manage") : t("View")}
+                    </Text>
+                  </View>
+                )}
+              </View>
+            </PressableScale>
+          </View>
         </View>
       }
+      onScroll={({ nativeEvent: { contentOffset, layoutMeasurement } }) => {
+        const card = proCardBounds.current;
+        setProCardVisible(card.y + card.height > contentOffset.y && card.y < contentOffset.y + layoutMeasurement.height);
+      }}
+      scrollEventThrottle={100}
       contentContainerStyle={styles.content}
       contentInsetAdjustmentBehavior="automatic"
       keyExtractor={(item) => item.id}
@@ -721,7 +726,8 @@ export default function SettingsScreen() {
 
 const styles = StyleSheet.create({
   activeLabel: {
-    color: colors.success,
+    color: colors.primary,
+    flexShrink: 0,
     fontSize: theme.size.tiny,
     fontWeight: "900",
     letterSpacing: 1.2,
@@ -751,6 +757,8 @@ const styles = StyleSheet.create({
     fontWeight: "700",
   },
   proAction: {
+    flexShrink: 0,
+    marginLeft: "auto",
     backgroundColor: colors.primary,
     borderCurve: "continuous",
     borderRadius: theme.radius.pill,
@@ -776,6 +784,7 @@ const styles = StyleSheet.create({
   },
   proCopy: {
     flex: 1,
+    flexBasis: 150,
     gap: theme.spacing.xs,
     minWidth: 0,
   },
@@ -788,11 +797,13 @@ const styles = StyleSheet.create({
   proGradient: {
     alignItems: "center",
     flexDirection: "row",
+    flexWrap: "wrap",
     gap: theme.spacing.md,
     minHeight: 112,
     padding: theme.spacing.md,
   },
   proIcon: {
+    flexShrink: 0,
     alignItems: "center",
     backgroundColor: colors.surfaceMuted,
     borderCurve: "continuous",
@@ -811,8 +822,7 @@ const styles = StyleSheet.create({
     fontWeight: "900",
   },
   proTitleRow: {
-    alignItems: "center",
-    flexDirection: "row",
+    alignItems: "flex-start",
     gap: theme.spacing.sm,
   },
   profileAvatar: {

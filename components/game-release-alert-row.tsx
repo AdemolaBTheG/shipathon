@@ -6,6 +6,7 @@ import { AppState, Alert, Linking, StyleSheet, Switch, View } from "react-native
 import { PAYWALL_RESULT } from "react-native-purchases-ui";
 
 import { Text } from "@/components/Themed";
+import { appHaptics } from "@/lib/haptics";
 import { colors, theme } from "@/constants/theme";
 import type { ReleaseAlertRecord } from "@/db/schema";
 import { useRevenueCat } from "@/hooks/use-revenuecat";
@@ -74,7 +75,7 @@ export function GameReleaseAlertRow({
   }, [gameId]);
 
   async function handleToggle(nextEnabled: boolean) {
-    if (isUpdating) return;
+    if (isUpdating || nextEnabled === enabled) return;
     setIsUpdating(true);
     trackLifecycleEvent("release_alert_toggle_requested", {
       enabled: nextEnabled,
@@ -95,6 +96,7 @@ export function GameReleaseAlertRow({
               game_id: gameId,
               reason: "pro_unavailable",
             });
+            appHaptics.error();
             Alert.alert(
               "Joylogue Pro",
               t("The upgrade screen is still loading. Try again in a moment."),
@@ -109,7 +111,8 @@ export function GameReleaseAlertRow({
               source: "release_alert",
               trigger: "pro_feature",
             });
-          } catch {
+          } catch (error) {
+            appHaptics.error(error);
             trackLifecycleEvent("release_alert_toggle_failed", {
               enabled: true,
               game_id: gameId,
@@ -152,11 +155,13 @@ export function GameReleaseAlertRow({
           language: normalizeLanguageCode(i18n.resolvedLanguage),
           releaseDate,
         });
+        appHaptics.confirm();
         setAlert(scheduled);
         setPermissionEnabled(true);
         Burnt.toast({ title: t("Release alert set") });
       } else {
         await cancelReleaseAlert(gameId);
+        appHaptics.removed();
         setAlert(null);
         Burnt.toast({ title: t("Release alert removed") });
       }
@@ -165,6 +170,7 @@ export function GameReleaseAlertRow({
         game_id: gameId,
       });
     } catch (error) {
+      appHaptics.error(error);
       trackLifecycleEvent("release_alert_toggle_failed", {
         enabled: nextEnabled,
         game_id: gameId,
@@ -181,7 +187,7 @@ export function GameReleaseAlertRow({
           [
             { style: "cancel", text: t("Cancel") },
             {
-              onPress: () => void Linking.openSettings(),
+              onPress: () => { appHaptics.navigate(); void Linking.openSettings(); },
               text: t("Open settings"),
             },
           ],
@@ -203,7 +209,7 @@ export function GameReleaseAlertRow({
         name={{ ios: "bell.badge.fill", android: "notifications_active" }}
         size={22}
         style={styles.icon}
-        tintColor={enabled ? colors.text : colors.textMuted}
+        tintColor={enabled ? colors.primary : colors.textMuted}
       />
       <View style={styles.copy}>
         <View style={styles.labelRow}>
@@ -233,7 +239,8 @@ export function GameReleaseAlertRow({
         accessibilityLabel={t("Release alert for {{name}}", { name: gameName })}
         disabled={isLoading || isUpdating || isRevenueCatLoading}
         onValueChange={(value) => void handleToggle(value)}
-        trackColor={{ false: colors.surfaceMuted, true: colors.primaryPressed }}
+        thumbColor={enabled ? colors.background : colors.text}
+        trackColor={{ false: colors.surfaceMuted, true: colors.primary }}
         value={enabled}
       />
     </View>

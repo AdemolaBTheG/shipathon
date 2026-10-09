@@ -6,14 +6,13 @@ import { Image } from "expo-image";
 import { Link, useRouter } from "expo-router";
 import { SymbolView } from "expo-symbols";
 import { PressableScale } from "pressto";
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   ActivityIndicator,
   Pressable,
   StyleSheet,
   Text,
-  useWindowDimensions,
   View,
 } from "react-native";
 import { useReducedMotion } from "react-native-reanimated";
@@ -38,7 +37,7 @@ export function IncomingRecommendationCard({
   alreadyTracked: boolean;
 }) {
   const { t } = useTranslation();
-  const { fontScale } = useWindowDimensions();
+  const [noteTruncated, setNoteTruncated] = useState(false);
   const reducedMotion = useReducedMotion();
   const ActionPressable = reducedMotion ? Pressable : PressableScale;
   const queryClient = useQueryClient();
@@ -164,13 +163,21 @@ export function IncomingRecommendationCard({
           />
         </Pressable>
       </Link>
-      <View style={[styles.noteArea, { minHeight: 63 * fontScale + 44 }]}>
+      {recommendation.note ? <View style={styles.noteArea}>
         {recommendation.note ? (
           <>
+            <Text
+              accessible={false}
+              accessibilityElementsHidden
+              importantForAccessibility="no-hide-descendants"
+              pointerEvents="none"
+              style={[styles.note, styles.noteMeasurement]}
+              onTextLayout={event => setNoteTruncated(event.nativeEvent.lines.length > 3)}
+            >{recommendation.note}</Text>
             <Text numberOfLines={3} style={styles.note}>
               {recommendation.note}
             </Text>
-            <ActionPressable
+            {noteTruncated ? <ActionPressable
               accessibilityRole="button"
               onPress={() => {
                 appHaptics.navigate();
@@ -188,10 +195,10 @@ export function IncomingRecommendationCard({
               style={styles.readMore}
             >
               <Text style={styles.readMoreLabel}>{t("Read more")}</Text>
-            </ActionPressable>
+            </ActionPressable> : null}
           </>
         ) : null}
-      </View>
+      </View> : null}
       <ActionPressable
         accessibilityRole="button"
         accessibilityState={{
@@ -218,7 +225,6 @@ export function IncomingRecommendationCard({
 
 const styles = StyleSheet.create({
   card: {
-    flex: 1,
     backgroundColor: colors.surface,
     borderRadius: theme.radius.lg,
     borderCurve: "continuous",
@@ -254,12 +260,12 @@ const styles = StyleSheet.create({
     margin: -8,
   },
   note: { color: colors.text, fontSize: theme.size.md, lineHeight: 21 },
-  noteArea: { flexGrow: 1 },
+  noteArea: { position: "relative" },
+  noteMeasurement: { position: "absolute", left: 0, right: 0, top: 0, opacity: 0 },
   readMore: {
     alignSelf: "flex-start",
     minHeight: 44,
     justifyContent: "center",
-    marginTop: "auto",
   },
   readMoreLabel: {
     color: colors.textMuted,

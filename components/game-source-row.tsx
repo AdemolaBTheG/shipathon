@@ -12,7 +12,7 @@ import { colors, theme } from "@/constants/theme";
 import { getGameSource } from "@/lib/game-source";
 import { appHaptics } from "@/lib/haptics";
 
-export function GameSourceRow({ gameId, sourceUrl }: { gameId: number; sourceUrl: string | null }) {
+export function GameSourceRow({ gameId, sourceUrl, compact = false }: { gameId: number; sourceUrl: string | null; compact?: boolean }) {
   const { t } = useTranslation();
   const opening = useRef(false);
   const source = getGameSource(sourceUrl);
@@ -42,7 +42,7 @@ export function GameSourceRow({ gameId, sourceUrl }: { gameId: number; sourceUrl
       accessibilityLabel={`${label}. ${t("Open original post")}`}
       accessibilityRole="link"
       onPress={openOriginal}
-      style={styles.row}
+      style={[styles.row, compact && { marginTop: 8, minHeight: 44, padding: 8, backgroundColor: "transparent" }]}
     >
       <SymbolView
         name={{ ios: "link", android: "link" }}

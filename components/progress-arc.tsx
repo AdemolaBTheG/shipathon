@@ -1,9 +1,9 @@
+import { getProgressColor } from "@/lib/progress-color";
 import { useHapticReducedMotion } from "@/hooks/use-haptic-reduced-motion";
 import { scheduleOnRN } from "react-native-worklets";
 import {
   Canvas,
   Circle,
-  interpolateColors,
   Path,
   Skia,
 } from "@shopify/react-native-skia";
@@ -25,7 +25,6 @@ import { useTranslation } from "react-i18next";
 const ARC_START = 135;
 const ARC_SWEEP = 270;
 const HIT_SLOP = 54;
-const COLOR_STOPS = ["#72A8FF", colors.primary, colors.success] as const;
 const MAJOR_MILESTONES = [0, 0.25, 0.5, 0.75, 1] as const;
 const TICK_HYSTERESIS = 0.015;
 
@@ -108,7 +107,7 @@ export function ProgressArc({
     .build();
 
   const progressColor = useDerivedValue(() =>
-    interpolateColors(progress.value, [0, 0.5, 1], [...COLOR_STOPS]),
+    getProgressColor(progress.value * 100),
   );
   const thumbX = useDerivedValue(() => {
     const angle = ((ARC_START + progress.value * ARC_SWEEP) * Math.PI) / 180;

@@ -281,6 +281,18 @@ function RootStack() {
             }}
           />
           <Stack.Screen
+            name="recommendations"
+            options={{
+              presentation: "modal",
+              headerShown: true,
+              headerTransparent: isLiquidGlassAvailable(),
+              headerBackVisible: false,
+              headerShadowVisible: false,
+              headerStyle: { backgroundColor: isLiquidGlassAvailable() ? "transparent" : colors.background },
+              headerTintColor: colors.text,
+            }}
+          />
+          <Stack.Screen
             name="recommendation-note"
             options={{
               presentation: Platform.OS === "android" ? "modal" : "formSheet",

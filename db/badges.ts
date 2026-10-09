@@ -46,6 +46,20 @@ function parseGenres(value: string): string[] {
   }
 }
 
+// A confirmed send is a one-time event, independent of the current library.
+// Return the new unlock so the composer can replace itself with the reveal.
+export async function unlockRecommendationBadge(): Promise<BadgeUnlock[]> {
+  const unlock: BadgeUnlock = {
+    badgeId: "passed-it-on", key: "passed-it-on:standard", tier: "standard",
+  };
+  const inserted = await db.insert(badgeUnlocks)
+    .values({ ...unlock, unlockedAt: new Date() })
+    .onConflictDoNothing().returning({ key: badgeUnlocks.key });
+  if (inserted.length === 0) return [];
+  trackLifecycleEvent("badge_unlocked", { badge_id: unlock.badgeId, tier: unlock.tier });
+  return [unlock];
+}
+
 export async function syncBadgeUnlocks(): Promise<BadgeUnlock[]> {
   const [items, existingUnlocks] = await Promise.all([
     getBadgeSourceItems(),

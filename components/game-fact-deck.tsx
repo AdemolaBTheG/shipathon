@@ -1,3 +1,4 @@
+import { GameFactCounter } from "@/components/game-fact-counter";
 import { useIsFocused } from "expo-router";
 import { trackLifecycleEvent } from "@/services/lifecycle-events";
 import * as Burnt from "burnt";
@@ -274,16 +275,11 @@ function FactDeckContent({ facts, gameId, isVisible }: { facts: GameFact[]; game
         </View>
       </GestureDetector>
       <View style={styles.controls}>
-        <Text
-          style={styles.counter}
+        <GameFactCounter current={selected + 1} total={count}
           accessibilityLabel={t("Fact {{current}} of {{total}}", {
-            current: String(selected + 1),
-            total: String(count),
+            current: String(selected + 1), total: String(count),
           })}
-        >
-          {String(selected + 1).padStart(2, "0")} /{" "}
-          {String(count).padStart(2, "0")}
-        </Text>
+        />
         {count > 1 ? (
           <PressableScale
             accessibilityRole="button"
@@ -375,12 +371,6 @@ const styles = StyleSheet.create({
     justifyContent: "space-between",
     gap: 16,
     marginTop: 12,
-  },
-  counter: {
-    color: colors.textMuted,
-    fontSize: 12,
-    fontVariant: ["tabular-nums"],
-    letterSpacing: 1,
   },
   next: {
     minHeight: 44,

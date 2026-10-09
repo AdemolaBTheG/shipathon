@@ -8,6 +8,8 @@ export type BadgeId =
   | "critic"
   | "masterpiece"
   | "found-in-the-wild"
+  | "hidden-gems"
+  | "passed-it-on"
   | "genre-explorer";
 
 export type BadgeMetric =
@@ -17,6 +19,8 @@ export type BadgeMetric =
   | "ratedGames"
   | "fiveStarGames"
   | "linkedGames"
+  | "socialGames"
+  | "recommendationsSent"
   | "completedGenres";
 
 export type BadgeMilestone = {
@@ -36,7 +40,9 @@ export type BadgeDefinition = {
     | "gamecontroller"
     | "link"
     | "play"
-    | "star";
+    | "star"
+    | "gem"
+    | "paperplane";
   title: string;
 };
 
@@ -140,6 +146,22 @@ export const badgeDefinitions = [
     title: "Found in the Wild",
   },
   {
+    description: "Save 10 games from YouTube, TikTok, or Instagram links.",
+    id: "hidden-gems",
+    metric: "socialGames",
+    milestones: standard(10),
+    symbol: "gem",
+    title: "Hidden Gems",
+  },
+  {
+    description: "Send your first game recommendation to a friend.",
+    id: "passed-it-on",
+    metric: "recommendationsSent",
+    milestones: standard(1),
+    symbol: "paperplane",
+    title: "Passed It On",
+  },
+  {
     description: "Complete games across different genres.",
     id: "genre-explorer",
     metric: "completedGenres",
@@ -160,12 +182,23 @@ export function createBadgeSnapshot(items: readonly BadgeSourceItem[]): BadgeSna
   let ratedGames = 0;
   let fiveStarGames = 0;
   let linkedGames = 0;
+  let socialGames = 0;
 
   for (const item of items) {
     if (item.backlog.startedAt) startedGames += 1;
     if (item.backlog.rating !== null) ratedGames += 1;
     if (item.backlog.rating === 5) fiveStarGames += 1;
-    if (item.backlog.sourceUrl) linkedGames += 1;
+    if (item.backlog.sourceUrl) {
+      linkedGames += 1;
+      try {
+        const url = new URL(item.backlog.sourceUrl);
+        const host = url.hostname.toLowerCase().replace(/\.$/, "");
+        if (["https:", "http:"].includes(url.protocol) && !url.username && !url.password &&
+          ["youtube.com", "youtu.be", "tiktok.com", "instagram.com"].some(
+            (domain) => host === domain || host.endsWith(`.${domain}`),
+          )) socialGames += 1;
+      } catch { /* Invalid legacy source URLs do not count as social imports. */ }
+    }
 
     if (item.backlog.completedAt) {
       completedGames += 1;
@@ -181,6 +214,8 @@ export function createBadgeSnapshot(items: readonly BadgeSourceItem[]): BadgeSna
     completedGenres: completedGenres.size,
     fiveStarGames,
     linkedGames,
+    socialGames,
+    recommendationsSent: 0,
     ratedGames,
     savedGames: items.length,
     startedGames,
@@ -204,7 +239,9 @@ export function getBadgeProgress(
   unlockDates: ReadonlyMap<string, Date>,
 ): BadgeProgress[] {
   return badgeDefinitions.map((badge) => {
-    const current = snapshot[badge.metric];
+    const current = badge.metric === "recommendationsSent" &&
+      unlockDates.has(getBadgeUnlockKey(badge.id, "standard"))
+      ? 1 : snapshot[badge.metric];
     const milestones = badge.milestones.map((milestone) => {
       const key = getBadgeUnlockKey(badge.id, milestone.tier);
       const unlockedAt = unlockDates.get(key) ?? null;

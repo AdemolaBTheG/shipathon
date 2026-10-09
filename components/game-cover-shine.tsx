@@ -1,9 +1,4 @@
-import {
-  Canvas,
-  LinearGradient,
-  Rect,
-  vec,
-} from "@shopify/react-native-skia";
+import { LinearGradient } from "expo-linear-gradient";
 import { StyleSheet, View } from "react-native";
 import Animated, {
   Extrapolation,
@@ -67,22 +62,19 @@ export function GameCoverShine({
           lightStyle,
         ]}
       >
-        <Canvas style={StyleSheet.absoluteFill}>
-          <Rect height={shaderHeight} width={shaderWidth} x={0} y={0}>
-            <LinearGradient
-              colors={[
-                "rgba(255,255,255,0)",
-                "rgba(255,255,255,0.04)",
-                "rgba(255,255,255,0.72)",
-                "rgba(100,255,218,0.28)",
-                "rgba(255,255,255,0)",
-              ]}
-              end={vec(shaderWidth, 0)}
-              positions={[0, 0.34, 0.48, 0.57, 0.76]}
-              start={vec(0, 0)}
-            />
-          </Rect>
-        </Canvas>
+        <LinearGradient
+          colors={[
+            "rgba(255,255,255,0)",
+            "rgba(255,255,255,0.04)",
+            "rgba(255,255,255,0.72)",
+            "rgba(100,255,218,0.28)",
+            "rgba(255,255,255,0)",
+          ]}
+          locations={[0, 0.34, 0.48, 0.57, 0.76]}
+          start={{ x: 0, y: 0 }}
+          end={{ x: 1, y: 0 }}
+          style={StyleSheet.absoluteFill}
+        />
       </Animated.View>
     </View>
   );

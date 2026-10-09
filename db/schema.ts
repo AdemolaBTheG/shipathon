@@ -58,6 +58,7 @@ export const backlogItems = sqliteTable(
     rating: real("rating"),
     notes: text("notes"),
     sourceUrl: text("source_url"),
+    recommendationJson: text("recommendation_json"),
     progressCurrent: integer("progress_current").notNull().default(0),
     progressTotal: integer("progress_total").notNull().default(100),
     addedAt: integer("added_at", { mode: "timestamp_ms" }).notNull(),

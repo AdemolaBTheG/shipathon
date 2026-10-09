@@ -41,7 +41,7 @@ function isBacklogStatus(value: string | undefined): value is BacklogStatus {
 export default function StatusGamesScreen() {
   const { i18n, t } = useTranslation();
   const { status: statusParam } = useLocalSearchParams<{ status: string }>();
-  const status = isBacklogStatus(statusParam) ? statusParam : null;
+  const status = statusParam === "all" ? "all" : isBacklogStatus(statusParam) ? statusParam : null;
   const statusOption = statusOptions.find((option) => option.value === status);
   const navigation = useNavigation();
   const isFocused = useIsFocused();
@@ -91,7 +91,7 @@ export default function StatusGamesScreen() {
   });
 
   useLayoutEffect(() => {
-    const label = statusOption ? t(statusOption.label) : t("Library");
+    const label = status === "all" ? t("All games") : statusOption ? t(statusOption.label) : t("Library");
 
     navigation.setOptions({
       title: label,
@@ -229,7 +229,7 @@ export default function StatusGamesScreen() {
       setLoadedStatus(status);
       setGames(
         withPreviewBacklog(items).filter(
-          (game) => game.backlog.status === status,
+          (game) => status === "all" || game.backlog.status === status,
         ),
       );
     }).catch(() => {
@@ -280,7 +280,7 @@ export default function StatusGamesScreen() {
               />
               <Text style={styles.emptyTitle}>{t("No games here yet")}</Text>
               <Text style={styles.emptyText}>
-                {t("Change a game’s status and it will appear here.")}
+                {status === "all" ? t("Save your first game to start your library.") : t("Change a game’s status and it will appear here.")}
               </Text>
             </>
           )}

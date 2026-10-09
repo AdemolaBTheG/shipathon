@@ -4,7 +4,16 @@ import { Link } from "expo-router";
 import { useState } from "react";
 import { Pressable, StyleSheet, Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
-import { useReducedMotion } from "react-native-reanimated";
+import Animated, {
+  type SharedValue,
+  useAnimatedReaction,
+  useAnimatedScrollHandler,
+  useAnimatedStyle,
+  useDerivedValue,
+  useReducedMotion,
+  useSharedValue,
+} from "react-native-reanimated";
+import { scheduleOnRN } from "react-native-worklets";
 
 import { GameCoverPlaceholder } from "@/components/game-cover-placeholder";
 import { appHaptics } from "@/lib/haptics";
@@ -24,17 +33,38 @@ export function GameCaseShelfRow({
   layout,
   fontScale,
   onGameSelected,
+  preview = false,
 }: {
   games: CollectionGame[];
   layout: Layout;
   fontScale: number;
   onGameSelected?: (game: CollectionGame) => void;
+  preview?: boolean;
 }) {
+  const reducedMotion = useReducedMotion();
+  const scrollX = useSharedValue(0);
+  const interval = layout.slotWidth + layout.gap;
+  const gameCount = games.length;
+  const initialCenter = Math.max(0, Math.min(gameCount - 1,
+    (layout.contentWidth / 2 - layout.padding - layout.slotWidth / 2) / interval));
+  const center = useDerivedValue(() => Math.max(0, Math.min(gameCount - 1,
+    (scrollX.get() + layout.contentWidth / 2 - layout.padding - layout.slotWidth / 2) / interval)));
+  const [backgroundIndex, setBackgroundIndex] = useState(Math.floor(initialCenter));
+  useAnimatedReaction(
+    () => preview && !reducedMotion ? Math.floor(center.get()) : -1,
+    (index, previous) => {
+      // Update the image window only when crossing a case, never every frame.
+      if (index >= 0 && index !== previous) scheduleOnRN(setBackgroundIndex, index);
+    },
+  );
+  const onScroll = useAnimatedScrollHandler((event) => {
+    scrollX.set(event.contentOffset.x);
+  });
   if (games.length === 0) return null;
 
   return (
     <View
-      style={[styles.row, { width: getShelfRowWidth(layout, games.length) }]}
+      style={[styles.row, { width: preview ? layout.contentWidth : getShelfRowWidth(layout, games.length) }, preview && { paddingBottom: 0 }]}
     >
       <View
         pointerEvents="none"
@@ -45,6 +75,35 @@ export function GameCaseShelfRow({
           locations={[0, 0.75, 1]}
           style={StyleSheet.absoluteFill}
         />
+        {preview ? (
+          <View style={[StyleSheet.absoluteFill, { overflow: "hidden" }]}>
+            {games.slice(
+              reducedMotion ? 0 : Math.max(0, backgroundIndex - 2),
+              reducedMotion ? 3 : backgroundIndex + 4,
+            ).map((game, offset) => (
+              <ShelfBlurCover
+                key={game.igdbId}
+                game={game}
+                index={reducedMotion ? offset : Math.max(0, backgroundIndex - 2) + offset}
+                center={center}
+                width={layout.contentWidth}
+                reducedMotion={reducedMotion}
+              />
+            ))}
+            <LinearGradient
+              colors={["rgba(10,12,13,0.85)", "rgba(10,12,13,0.12)", "rgba(10,12,13,0.7)"]}
+              locations={[0, 0.5, 1]}
+              style={StyleSheet.absoluteFill}
+            />
+            <LinearGradient
+              colors={["rgba(10,12,13,0.8)", "rgba(10,12,13,0)", "rgba(10,12,13,0.8)"]}
+              locations={[0, 0.5, 1]}
+              start={{ x: 0, y: 0 }}
+              end={{ x: 1, y: 0 }}
+              style={StyleSheet.absoluteFill}
+            />
+          </View>
+        ) : null}
         <LinearGradient
           colors={[colors.background, "rgba(18,18,18,0)"]}
           start={{ x: 0, y: 0 }}
@@ -60,7 +119,7 @@ export function GameCaseShelfRow({
       </View>
       <View
         pointerEvents="none"
-        style={[styles.ledge, { top: TOP_INSET + layout.coverHeight }]}
+        style={[styles.ledge, { top: TOP_INSET + layout.coverHeight }, preview && { left: 0, right: 0, borderRadius: 0 }]}
       >
         <LinearGradient
           colors={["#33383B", "#24282A"]}
@@ -71,6 +130,32 @@ export function GameCaseShelfRow({
           style={styles.ledgeFace}
         />
       </View>
+      {preview ? (
+        <Animated.FlatList
+          onScroll={onScroll}
+          scrollEventThrottle={16}
+          horizontal
+          data={games}
+          keyExtractor={(game) => String(game.igdbId)}
+          showsHorizontalScrollIndicator={false}
+          snapToInterval={layout.slotWidth + layout.gap}
+          snapToAlignment="start"
+          decelerationRate="fast"
+          disableIntervalMomentum
+          directionalLockEnabled
+          bounces={false}
+          contentInsetAdjustmentBehavior="never"
+          initialNumToRender={5}
+          maxToRenderPerBatch={5}
+          windowSize={3}
+          extraData={layout}
+          getItemLayout={(_, index) => ({ length: layout.slotWidth + layout.gap, offset: (layout.slotWidth + layout.gap) * index, index })}
+          ItemSeparatorComponent={() => <View style={{ width: layout.gap }} />}
+          contentContainerStyle={{ paddingHorizontal: layout.padding, paddingBottom: LEDGE_HEIGHT }}
+          style={{ height: layout.coverHeight + LEDGE_HEIGHT }}
+          renderItem={({ item: game }) => <ShelfGame game={game} layout={layout} fontScale={fontScale} onSelected={() => onGameSelected?.(game)} preview />}
+        />
+      ) : (
       <View
         style={{
           flexDirection: "row",
@@ -85,10 +170,36 @@ export function GameCaseShelfRow({
             layout={layout}
             fontScale={fontScale}
             onSelected={() => onGameSelected?.(game)}
+            preview={preview}
           />
         ))}
       </View>
+      )}
     </View>
+  );
+}
+
+function ShelfBlurCover({ game, index, center, width, reducedMotion }: {
+  game: CollectionGame;
+  index: number;
+  center: SharedValue<number>;
+  width: number;
+  reducedMotion: boolean;
+}) {
+  const animatedStyle = useAnimatedStyle(() => ({
+    opacity: reducedMotion ? 0.32 : 0.65 * Math.max(0, 1 - Math.abs(center.get() - index)),
+  }));
+  if (!game.coverUrl) return null;
+  return (
+    <Animated.View style={[StyleSheet.absoluteFill, animatedStyle]}>
+      <Image
+        source={game.coverUrl}
+        contentFit="cover"
+        blurRadius={70}
+        transition={0}
+        style={{ position: "absolute", top: -30, bottom: -30, left: -30, width: width + 60 }}
+      />
+    </Animated.View>
   );
 }
 
@@ -97,11 +208,13 @@ function ShelfGame({
   layout,
   fontScale,
   onSelected,
+  preview,
 }: {
   game: CollectionGame;
   layout: Layout;
   fontScale: number;
   onSelected?: () => void;
+  preview: boolean;
 }) {
   const { t } = useTranslation();
   const reducedMotion = useReducedMotion();
@@ -176,7 +289,7 @@ function ShelfGame({
           {reducedMotion ? cover : <Link.AppleZoom>{cover}</Link.AppleZoom>}
           <View pointerEvents="none" style={styles.contactShadow} />
         </View>
-        <Text
+        {!preview ? <Text
           numberOfLines={2}
           style={[
             styles.title,
@@ -184,7 +297,7 @@ function ShelfGame({
           ]}
         >
           {game.name}
-        </Text>
+        </Text> : null}
       </Pressable>
     </Link>
   );

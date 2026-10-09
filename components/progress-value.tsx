@@ -36,7 +36,7 @@ export function ProgressValue({
       style={[
         styles.value,
         StyleSheet.absoluteFill,
-        { fontSize: Math.round(size * 0.18) },
+        { fontSize: Math.round(size * 0.18), color: colors.primary },
       ]}
     >
       {value}%
@@ -46,7 +46,6 @@ export function ProgressValue({
 
 const styles = StyleSheet.create({
   value: {
-    color: colors.primary,
     fontVariant: ["tabular-nums"],
     fontWeight: "700",
     textAlign: "center",

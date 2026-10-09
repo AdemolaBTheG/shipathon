@@ -9,9 +9,10 @@ const source = ts.transpileModule(readFileSync(new URL("../services/game-recomme
 }).outputText;
 const game = { id: 42, name: "Private game", slug: null, coverUrl: null, releaseDate: null, platforms: [], genres: [], gameModes: [] };
 
-function harness({ insertError = null, responseError = null, status = "pending", updated = true, saveError = null } = {}) {
+function harness({ insertError = null, responseError = null, status = "pending", updated = true, saveError = null, badgeError = false } = {}) {
   const events = [];
   const saves = [];
+  const badgeCalls = [];
   let cloudCalls = 0;
   let updateCalls = 0;
   class BacklogSaveCancelledError extends Error {}
@@ -22,13 +23,15 @@ function harness({ insertError = null, responseError = null, status = "pending",
       update: () => { updating = true; updateCalls++; return query; },
       select: () => query,
       eq: () => query,
-      single: async () => ({ data: { id: "private-recommendation-id", igdb_id: 42, game_name: game.name, note: "Private recommendation note", status }, error: null }),
+      maybeSingle: async () => ({ data: { display_name: "Private sender", avatar_url: null }, error: null }),
+      single: async () => ({ data: { sender_id: "private-sender-id", id: "private-recommendation-id", igdb_id: 42, game_name: game.name, note: "Private recommendation note", status }, error: null }),
       then: (resolve, reject) => Promise.resolve(updating ? { data: updated ? [{ id: "private-recommendation-id" }] : [], error: responseError } : { data: [], error: null }).then(resolve, reject),
     };
     return query;
   };
   const exports = {};
   const modules = {
+    "@/db/badges": { unlockRecommendationBadge: async () => { badgeCalls.push(true); if (badgeError) throw Error("disk failure"); return [{ badgeId: "passed-it-on", key: "passed-it-on:standard", tier: "standard" }]; } },
     "@/constants/friend-preview": { isPreviewFriend: id => id.startsWith("preview") },
     "@/constants/recommendation-preview": { isPreviewRecommendation: id => id.startsWith("preview"), respondToPreviewRecommendation: () => ({ added: false }), RECOMMENDATION_DEMO_ENABLED: false },
     "@/lib/backlog-save-limit": { BacklogSaveCancelledError },
@@ -39,7 +42,7 @@ function harness({ insertError = null, responseError = null, status = "pending",
     "@/services/sharing": { ensureCloudUser: async () => { cloudCalls++; return { id: "me" }; }, syncSharedBacklog: async () => {} },
   };
   runInNewContext(source, { exports, console, require: name => { assert.ok(modules[name], name); return modules[name]; } });
-  return { ...exports, events, saves, get cloudCalls() { return cloudCalls; }, get updateCalls() { return updateCalls; } };
+  return { ...exports, events, saves, badgeCalls, get cloudCalls() { return cloudCalls; }, get updateCalls() { return updateCalls; } };
 }
 
 test("recommendation send confirms success once and never captures recipient identity or note", async () => {
@@ -77,6 +80,9 @@ test("acceptance is measured after acknowledgment and carries the canonical libr
   assert.equal(h.events.at(-1).name, "game_recommendation_accepted");
   assert.equal(h.events.at(-1).properties.added_to_library, true);
   assert.equal(h.saves[0][1].analyticsSource, "incoming_recommendation");
+  assert.equal(h.saves[0][1].recommendation.senderId, "private-sender-id");
+  assert.equal(h.saves[0][1].recommendation.name, "Private sender");
+  assert.equal(h.saves[0][1].recommendation.note, "Private recommendation note");
   assert.equal(JSON.stringify(h.events).includes("Private"), false);
 });
 
@@ -107,4 +113,20 @@ test("dismissal and already handled recommendations never save a library game", 
   assert.equal(handled.events.at(-1).name, "game_recommendation_response_unchanged");
   assert.equal(handled.updateCalls, 0);
   assert.equal(handled.saves.length, 0);
+});
+
+test("only confirmed new sends unlock the recommendation badge", async () => {
+  const success = harness();
+  const result = await success.sendGameRecommendation({ game, friendId: "friend", note: "" });
+  assert.equal(result.badgeUnlocks[0].badgeId, "passed-it-on");
+  for (const insertError of [{ code: "23505" }, Error("offline")]) {
+    const h = harness({ insertError });
+    await h.sendGameRecommendation({ game, friendId: "friend", note: "" }).catch(() => {});
+    assert.equal(h.badgeCalls.length, 0);
+  }
+  const failedBadge = harness({ badgeError: true });
+  const sent = await failedBadge.sendGameRecommendation({ game, friendId: "friend", note: "" });
+  assert.equal(sent.alreadySent, false);
+  assert.equal(sent.badgeUnlocks.length, 0);
+  assert.equal(failedBadge.events.at(-1).name, "game_recommendation_sent");
 });

@@ -204,7 +204,7 @@ function RecommendationCard({
   );
 }
 
-function RecommendationArtwork({ game }: { game: GameRecommendation }) {
+export function RecommendationArtwork({ game }: { game: Pick<GameRecommendation, "name" | "coverUrl" | "artworkUrl"> }) {
   if (game.artworkUrl) {
     return (
       <Image

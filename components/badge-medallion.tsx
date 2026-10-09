@@ -69,6 +69,8 @@ export function getBadgeAtmosphereColor({
 const SYMBOLS = {
   bookmark: { android: "bookmark", ios: "bookmark.fill" },
   checkmark: { android: "check", ios: "checkmark" },
+  gem: { android: "diamond", ios: "diamond.fill" },
+  paperplane: { android: "send", ios: "paperplane.fill" },
   dice: { android: "casino", ios: "die.face.5.fill" },
   gamecontroller: { android: "sports_esports", ios: "gamecontroller.fill" },
   link: { android: "link", ios: "link" },

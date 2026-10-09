@@ -1,3 +1,4 @@
+import { unlockRecommendationBadge } from "@/db/badges";
 import { isPreviewFriend } from "@/constants/friend-preview";
 import {
   getPreviewRecommendations,
@@ -152,11 +153,13 @@ export async function sendGameRecommendation({
     // A duplicate retry is an outcome, never another recommendation sent.
     if (error?.code === "23505") {
       trackLifecycleEvent("game_recommendation_already_sent", properties);
-      return { alreadySent: true };
+      return { alreadySent: true, badgeUnlocks: [] };
     }
     if (error) throw error;
     trackLifecycleEvent("game_recommendation_sent", properties);
-    return { alreadySent: false };
+    // A local achievement failure must not turn a confirmed send into an error.
+    const badgeUnlocks = await unlockRecommendationBadge().catch(() => []);
+    return { alreadySent: false, badgeUnlocks };
   } catch (error) {
     trackLifecycleEvent("game_recommendation_send_failed", properties);
     throw error;
@@ -237,7 +240,13 @@ export async function respondToGameRecommendation({
       const backlog = await getBacklog();
       if (!backlog.some((game) => game.igdbId === Number(row.igdb_id))) {
         // Save locally before acknowledging; retrying never resets an existing status or rating.
-        await saveGameToBacklog({ ...toGame(row), summary: null }, { analyticsSource: "incoming_recommendation" });
+        const { data: sender, error: senderError } = await supabase.from("profiles")
+          .select("display_name, avatar_url").eq("id", row.sender_id).maybeSingle();
+        if (senderError) throw senderError;
+        await saveGameToBacklog({ ...toGame(row), summary: null }, {
+          analyticsSource: "incoming_recommendation",
+          recommendation: { senderId: row.sender_id, name: sender?.display_name ?? "Player", avatarUrl: sender?.avatar_url ?? null, note: row.note },
+        });
         added = true;
       }
     }

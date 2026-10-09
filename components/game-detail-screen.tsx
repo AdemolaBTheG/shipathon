@@ -1,3 +1,4 @@
+import { GameRecommendationSource } from "@/components/game-recommendation-source";
 import { trackLifecycleEvent } from "@/services/lifecycle-events";
 import { getAnalyticsLinkSource } from "@/lib/discovery-analytics";
 import { BacklogSaveCancelledError } from "@/lib/backlog-save-limit";
@@ -290,6 +291,7 @@ export default function GameDetailScreen({
   const [isSaving, setIsSaving] = useState(false);
   const [isSaved, setIsSaved] = useState(false);
   const [savedSource, setSavedSource] = useState<{
+    recommendationJson?: string | null;
     gameId: number;
     url: string | null;
   } | null>(null);
@@ -319,7 +321,6 @@ export default function GameDetailScreen({
 
   const coverParallaxStyle = useAnimatedStyle(() => ({
     transform: [
-      { perspective: 550 },
       {
         translateY:
           interpolate(
@@ -332,12 +333,6 @@ export default function GameDetailScreen({
       },
       {
         translateX: tiltX.value * 6,
-      },
-      {
-        rotateX: `${tiltY.value * -5.5}deg`,
-      },
-      {
-        rotateY: `${tiltX.value * 7.5}deg`,
       },
       {
         scale: interpolate(
@@ -455,6 +450,7 @@ export default function GameDetailScreen({
           setSavedSource({
             gameId: game.id,
             url: savedItem?.backlog.sourceUrl ?? null,
+            recommendationJson: savedItem?.backlog.recommendationJson ?? null,
           });
           if (!savedItem) {
             setBacklogStatus("want-to-play");
@@ -711,6 +707,7 @@ export default function GameDetailScreen({
           </View>
 
           <View style={styles.bodyContent}>
+            {isSaved && savedSource?.gameId === game.id ? <GameRecommendationSource value={savedSource.recommendationJson ?? null} /> : null}
             {isSaved && savedSource?.gameId === game.id ? (
               <GameSourceRow gameId={game.id} key={game.id} sourceUrl={savedSource.url} />
             ) : null}

@@ -1,3 +1,7 @@
+import { Link } from "expo-router";
+import { SymbolView } from "expo-symbols";
+import { Pressable } from "react-native";
+import { appHaptics } from "@/lib/haptics";
 import { trackLifecycleEvent } from "@/services/lifecycle-events";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -42,7 +46,7 @@ const reducedExit = FadeOut.duration(100);
 const reflow = LinearTransition.duration(240).easing(easeOut);
 
 export function IncomingRecommendationsRail({
-  recommendations,
+  recommendations: allRecommendations,
   trackedGameIds,
   isVisible,
 }: {
@@ -51,6 +55,7 @@ export function IncomingRecommendationsRail({
   trackedGameIds: number[];
 }) {
   const { t } = useTranslation();
+  const recommendations = allRecommendations.slice(0, 3);
   const seen = useRef(new Set<string>());
   const [visibleRecommendations, setVisibleRecommendations] = useState<IncomingGameRecommendation[]>([]);
   const onViewableItemsChanged = useCallback(({ viewableItems }: { viewableItems: ViewToken<IncomingGameRecommendation>[] }) => {
@@ -75,7 +80,7 @@ export function IncomingRecommendationsRail({
   const selected = useRef({ id: "", index: 0, ids: "", stride: 0 });
   const viewportWidth = Math.min(width, measuredWidth ?? width);
   const cardWidth = Math.round((viewportWidth - theme.spacing.md * 2) * 0.85);
-  const sidePadding = (viewportWidth - cardWidth) / 2;
+  const sidePadding = theme.spacing.md;
   const stride = cardWidth + GAP;
   const ids = recommendations.map((item) => item.id).join("|");
   const onScroll = useAnimatedScrollHandler((event) => {
@@ -94,7 +99,7 @@ export function IncomingRecommendationsRail({
     selected.current = { id: nextIds[index] ?? "", index, ids, stride };
     const offset = index * stride;
     scrollX.set(offset);
-    // Preserve the centered game on resize; after removal, center its next neighbor.
+    // Preserve the leading game on resize; after removal, align its next neighbor.
     const frame = requestAnimationFrame(() => {
       listRef.current?.scrollToOffset({ offset, animated: false });
     });
@@ -128,7 +133,12 @@ export function IncomingRecommendationsRail({
           entering={reducedMotion ? reducedEnter : enter}
           exiting={reducedMotion ? reducedExit : exit}
         >
-          <Text style={styles.title}>{t("Recommended by friends")}</Text>
+          <Link href="/recommendations" asChild onPress={appHaptics.navigate}>
+            <Pressable accessibilityRole="link" accessibilityLabel={t("See all {{title}}", { title: t("Recommended by friends") })} style={styles.heading}>
+              <Text style={styles.title}>{t("Recommended by friends")}</Text>
+              <SymbolView name={{ ios: "chevron.right", android: "chevron_right" }} size={20} tintColor={colors.textMuted} />
+            </Pressable>
+          </Link>
           <Animated.FlatList
             ref={listRef}
             accessibilityLabel={t("Recommended by friends")}
@@ -142,7 +152,7 @@ export function IncomingRecommendationsRail({
             CellRendererComponentStyle={styles.cell}
             contentContainerStyle={[
               styles.content,
-              { paddingHorizontal: sidePadding },
+              { paddingLeft: sidePadding, paddingRight: viewportWidth - cardWidth - sidePadding },
             ]}
             renderItem={({ item, index }) => (
               <Animated.View
@@ -242,13 +252,12 @@ function Separator() {
 
 const styles = StyleSheet.create({
   boundary: { marginHorizontal: -theme.spacing.md },
+  heading: { flexDirection: "row", alignItems: "center", gap: 12, marginHorizontal: theme.spacing.md, marginTop: theme.spacing.lg, minHeight: 44 },
   title: {
+    flex: 1,
     color: colors.text,
     fontSize: theme.size.lg + 2,
     fontWeight: "600",
-    marginTop: theme.spacing.lg,
-    marginBottom: theme.spacing.sm,
-    marginHorizontal: theme.spacing.md,
   },
   list: { flexGrow: 0 },
   content: { paddingVertical: theme.spacing.md },

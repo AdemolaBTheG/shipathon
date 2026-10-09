@@ -1,3 +1,6 @@
+import { GameCaseShelfRow } from "@/components/game-case-shelf-row";
+import { getCollectionLayout } from "@/lib/game-collection-layout";
+import { appHaptics } from "@/lib/haptics";
 import { trackLifecycleEvent } from "@/services/lifecycle-events";
 import { Text } from "@/components/Themed";
 import { colors, theme } from "@/constants/theme";
@@ -103,7 +106,10 @@ export default function BacklogScreen() {
       extraData={games}
       keyExtractor={(row) => row.map((card) => card.status).join("-")}
       ListHeaderComponent={
-        <PlayingNowSection games={playingGames} screenWidth={width} />
+        <>
+          <PlayingNowSection games={playingGames} screenWidth={width} />
+          <AllGamesCard games={games} />
+        </>
       }
       style={styles.container}
       renderItem={({ item: row }) => (
@@ -129,6 +135,58 @@ export default function BacklogScreen() {
   );
 }
 
+function AllGamesCard({ games }: { games: BacklogGame[] }) {
+  const { t } = useTranslation();
+  const count = games.length;
+  const { width } = useWindowDimensions();
+  const recentGames = [...games]
+    .sort((a, b) => b.backlog.addedAt.getTime() - a.backlog.addedAt.getTime());
+  const baseLayout = getCollectionLayout(width - 58, 1, "grid");
+  const slotWidth = Math.max(1, (baseLayout.contentWidth - baseLayout.padding) / 3.25 - baseLayout.gap);
+  const coverWidth = Math.max(1, Math.floor(slotWidth - 6));
+  const shelfLayout = { ...baseLayout, slotWidth, coverWidth, coverHeight: Math.round(coverWidth * 1.5) };
+  return (
+    <View style={[styles.card, styles.allGamesCard]}>
+      {recentGames.length > 0 ? (
+        <View style={styles.allGamesShelf}>
+          <GameCaseShelfRow
+            games={recentGames}
+            layout={shelfLayout}
+            fontScale={1}
+            preview
+            onGameSelected={(game) => trackLifecycleEvent("library_game_selected", {
+              game_id: game.igdbId,
+              collection: "all",
+              source: "library_home",
+              view: "shelf",
+              result_position: recentGames.findIndex(item => item.igdbId === game.igdbId) + 1,
+              is_preview: recentGames.some(item => item.backlog.id.startsWith("preview-backlog-")),
+            })}
+          />
+        </View>
+      ) : null}
+      <Link
+        href={{ pathname: "/status/[status]", params: { status: "all" } }}
+        onPress={() => {
+          appHaptics.navigate();
+          trackLifecycleEvent("library_collection_opened", { collection: "all" });
+        }}
+        asChild
+      >
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`${t("All games")}, ${t(count === 1 ? "{{count}} game" : "{{count}} games", { count })}`}
+          style={styles.allGamesCopy}
+        >
+          <Text style={[styles.cardTitle, { flex: 1 }]}>{t("All games")}</Text>
+          <Text style={[styles.count, { flexShrink: 1 }]}>{t(count === 1 ? "{{count}} game" : "{{count}} games", { count })}</Text>
+          <SymbolView name={{ android: "chevron_right", ios: "chevron.right" }} size={15} tintColor={colors.textMuted} />
+        </Pressable>
+      </Link>
+    </View>
+  );
+}
+
 function PlayingNowSection({
   games,
   screenWidth,
@@ -148,7 +206,7 @@ function PlayingNowSection({
   return (
     <View style={styles.listHeader}>
       <Link
-        onPress={() => trackLifecycleEvent("library_collection_opened", { collection: "playing" })}
+        onPress={() => { appHaptics.navigate(); trackLifecycleEvent("library_collection_opened", { collection: "playing" }); }}
         href={{ pathname: "/status/[status]", params: { status: "playing" } }}
         asChild
       >
@@ -279,7 +337,7 @@ function PlayingGameCard({
       <View style={styles.tint} />
 
       <Link
-        onPress={() => trackLifecycleEvent("library_game_selected", { game_id: game.igdbId, collection: "playing", source: "library_home", result_position: index + 1, is_preview: game.backlog.id.startsWith("preview-backlog-") })}
+        onPress={() => { appHaptics.navigate(); trackLifecycleEvent("library_game_selected", { game_id: game.igdbId, collection: "playing", source: "library_home", result_position: index + 1, is_preview: game.backlog.id.startsWith("preview-backlog-") }); }}
         href={{ pathname: "/game/[id]", params: { id: String(game.igdbId), source: "library" } }}
         asChild
       >
@@ -326,6 +384,7 @@ function PlayingGameCard({
       </Link>
 
       <Link
+        onPress={appHaptics.navigate}
         href={{ pathname: "/progress", params: { id: game.igdbId, source: "library" } }}
         asChild
       >
@@ -367,7 +426,7 @@ function StatusCardView({
 
   return (
     <Link
-      onPress={() => trackLifecycleEvent("library_collection_opened", { collection: card.status })}
+      onPress={() => { appHaptics.navigate(); trackLifecycleEvent("library_collection_opened", { collection: card.status }); }}
       href={{
         pathname: "/status/[status]",
         params: { status: card.status },
@@ -462,6 +521,34 @@ function StatusCardView({
 }
 
 const styles = StyleSheet.create({
+  allGamesCard: {
+    marginTop: 6,
+    marginBottom: 12,
+    backgroundColor: "#1A1C1E",
+    borderRadius: 16,
+    borderColor: "rgba(255,255,255,0.14)",
+    boxShadow: "0 5px 12px rgba(0,0,0,0.25)",
+  },
+  allGamesShelf: {
+    alignItems: "center",
+    marginHorizontal: 8,
+    marginTop: 8,
+    borderTopLeftRadius: 9,
+    borderTopRightRadius: 9,
+    overflow: "hidden",
+    backgroundColor: "#101112",
+    boxShadow: "inset 0 4px 10px rgba(0,0,0,0.7)",
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: "rgba(0,0,0,0.6)",
+  },
+  allGamesCopy: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    minHeight: 52,
+  },
   container: {
     backgroundColor: colors.background,
   },
@@ -501,7 +588,8 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     gap: 12,
     overflow: "hidden",
-    padding: 16,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
   },
   playingMain: {
     alignItems: "center",
@@ -609,7 +697,7 @@ const styles = StyleSheet.create({
     alignItems: "center",
     flexDirection: "row",
     justifyContent: "space-between",
-    paddingTop: 16,
+    paddingTop: 12,
   },
   sectionHeading: {
     gap: 6,
